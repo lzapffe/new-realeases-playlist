@@ -79,3 +79,25 @@ Each run writes `christmas/genre_overview.xlsx`: one row per Last.fm tag found i
 - Songs not found on Spotify are searched again after a year (`RETRY_AFTER_DAYS`).
 
 **Editing the file:** pull the latest version first, edit and save it in Excel, then commit and push. Don't push it while a Christmas run is going, or the run's own save can clash with yours.
+
+## Christmas × Country (my taste)
+
+Added 9 December 2026. A second Country playlist, picked to fit your own music. It doesn't change the first one. Script: [christmas_my_taste.R](christmas_my_taste.R), workflow: [christmas-my-taste.yml](christmas-my-taste.yml) ("Christmas: Country my taste" in the Actions tab).
+
+**How it picks songs**, in this order, until it has 35:
+1. Christmas songs by the country artists already in Everything everything. Artists you have more songs by come first.
+2. Christmas songs by country artists that Last.fm calls similar to yours. Artists similar to more of yours come first.
+3. Songs tagged "country christmas" or "christmas country" on Last.fm (reused from the first script's candidates).
+
+It leaves out songs you already have, and every song in the first Country playlist. The old filler (popular Christmas songs by artists tagged country) is off; set `USE_FILLER <- TRUE` to use it last.
+
+**How it knows what's country and what's Christmas:**
+- An artist is country if Last.fm tags them with one of `COUNTRY_TAGS`. The tags are saved in `christmas/state/artist_tags.csv`, so only the first run is slow (about 30–40 minutes for all your artists).
+- A song is a Christmas song if its title has a word or phrase from `CHRISTMAS_WORDS`, such as "christmas", "santa" or "silent night". Add words there if songs are missed.
+
+**Spotify:** at most 50 requests per run: one search per song plus a few to read your playlists and make the playlist. Like the other Christmas script, it refuses to run on Wednesdays, Thursdays and Fridays. If it doesn't find 35 songs in one run, run it again the next Monday or Tuesday.
+
+**Files it writes** in `christmas/state/`:
+- `my_taste_picks.csv`: the songs, why each was picked, and when it was added.
+- `my_taste_artists.csv`: your country artists and the similar ones it used.
+- `my_taste_playlist.csv`: the playlist's Spotify ID.
