@@ -35,6 +35,13 @@
 #   - A muted artist is unmuted when more of their songs appear in your source
 #     playlists than when they were muted (i.e. you saved one from elsewhere).
 #
+# Artists you delete (checked every day, after step 1; added 9 Dec 2026):
+#   - An artist who no longer appears on ANY song in your source playlists
+#     (as main or featured artist) is listed in state/deleted_artists.csv.
+#   - Their songs are left out of every new weekly playlist (step 5), and
+#     removed from the "New releases week ..." playlists still in your
+#     library (step 4b, not on Thursdays and Fridays).
+#
 # Progress is saved in state/ and committed back to the repository by the
 # workflow, so a run that stops early continues on the next run.
 #
@@ -72,6 +79,14 @@ CHECK_PLAYLISTS <- SOURCE_PLAYLISTS
 # weekly playlists in a row with a strike, i.e. where you saved none of the
 # songs they were on (see "Muting artists" further down).
 MUTE_AFTER_MISSES <- 5
+
+# Deleted artists (see "Deleted artists" further down): playlists whose name
+# starts with this text are cleaned of songs by artists you deleted.
+RELEASE_PLAYLIST_PREFIX <- "New releases week"
+# Safety stop: if more artists than this seem to disappear from your source
+# playlists in ONE run, nothing is recorded (it is more likely a bad read than
+# a real clean-up). Raise it if you really delete that many at once.
+MAX_NEW_DELETED <- 300
 
 # What counts as a new release.
 INCLUDE_TYPES       <- c("album", "single", "ep") # Deezer types; add "compile" for compilations
@@ -248,6 +263,11 @@ write_state <- function(df, file) {
 #                    renamed), when it was created and finished, how many
 #                    songs were added, and when the week was judged for muting
 #                    (after you deleted the playlist)
+#   DELETED_COLS   - one row per artist you deleted from your source
+#                    playlists: when the script noticed, and (if you added
+#                    them back later) when they returned
+#   CLEANUP_COLS   - one row per release playlist checked for deleted
+#                    artists: when, and how many songs were removed in total
 TRACK_COLS     <- c("uri", "title", "artists", "artist_ids", "artist_names", "isrc")
 META_COLS      <- c("playlist_id", "name", "snapshot", "n_items", "last_uri")
 ARTIST_COLS    <- c("spotify_id", "name", "deezer_id", "deezer_name", "match",
@@ -265,6 +285,8 @@ WEEK_SONG_COLS <- c("week", "playlist_id", "uri", "title", "artists", "artist_id
                     "release_id", "release_date")
 PUBLISHED_COLS <- c("week", "playlist_id", "status", "created_on", "finished_on",
                     "n_songs", "judged_on")
+DELETED_COLS   <- c("spotify_id", "name", "noticed_on", "returned_on")
+CLEANUP_COLS   <- c("playlist_id", "name", "cleaned_on", "removed")
 
 # Load the saved state from the previous run (empty tables on the first run).
 META      <- read_state("playlists_meta.csv", META_COLS)
@@ -273,6 +295,8 @@ PENDING   <- read_state("pending_releases.csv", PEND_COLS)
 SKIPPED   <- read_state("skipped_releases.csv", SKIPPED_COLS)
 STAGED    <- read_state("staged_tracks.csv", STAGED_COLS)
 WEEK_SONGS <- read_state("week_songs.csv", WEEK_SONG_COLS)
+DELETED   <- read_state("deleted_artists.csv", DELETED_COLS)
+CLEANED   <- read_state("release_cleanup.csv", CLEANUP_COLS)
 
 # Load the seen releases. The previous version of the script stored Deezer IDs
 # in a column called deezer_album_id; those are converted to the new "dz:" form.
@@ -311,6 +335,8 @@ save_state <- function() {
   write_state(STAGED, "staged_tracks.csv")
   write_state(WEEK_SONGS, "week_songs.csv")
   write_state(PUBLISHED, "published.csv")
+  write_state(DELETED[order(DELETED$noticed_on, decreasing = TRUE), ], "deleted_artists.csv")
+  write_state(CLEANED, "release_cleanup.csv")
   muted <- ARTISTS[!is.na(ARTISTS$muted_on), c("spotify_id", "name", "muted_on", "misses")]
   write_state(muted[order(muted$muted_on, decreasing = TRUE), ], "muted_artists.csv")
   SEEN <<- SEEN |> filter(is.na(as_day(found_on)) | as_day(found_on) > TODAY - 180)
@@ -381,6 +407,7 @@ TOKEN        <- get_access_token()
 TOKEN_TIME   <- Sys.time()
 SPOTIFY_USED <- 0
 BLOCKED      <- FALSE
+TOO_MANY_DELETED <- FALSE  # set if MAX_NEW_DELETED is hit (the run then ends red)
 
 # Log this run in state/spotify_request_log.csv when it ends (shared helper,
 # see spotify_log.R), to learn Spotify's limit over time.
@@ -837,6 +864,11 @@ add_staged <- function(pid, read_existing) {
     walk2(dups$title, dups$artists, function(t, a) message("  - ", t, " (", a, ")"))
   }
   pub <- pub |> filter(!key %in% check_keys)
+  gone <- has_deleted_artist(pub$artist_ids)
+  if (any(gone)) {
+    message("Leaving out ", sum(gone), " song(s) with an artist you deleted from your playlists.")
+    pub <- pub[!gone, ]
+  }
   if (read_existing && nrow(pub) > 0) {
     # The songs already in the playlist come from the script's own record
     # (week_songs.csv), not from reading the playlist on Spotify. Reading costs
@@ -1102,6 +1134,159 @@ unmute_returning <- function(src) {
   }
 }
 
+# ---- Deleted artists ---------------------------------------------------------
+
+# deleted_ids(): the Spotify IDs of the artists you have deleted (and not
+# added back since).
+deleted_ids <- function() DELETED$spotify_id[is.na(DELETED$returned_on)]
+
+# has_deleted_artist(): for each song (its "|"-joined artist IDs), TRUE if
+# any of its artists, main or featured, is a deleted artist.
+has_deleted_artist <- function(artist_ids) {
+  del <- deleted_ids()
+  if (length(artist_ids) == 0 || length(del) == 0) return(rep(FALSE, length(artist_ids)))
+  ids <- strsplit(ifelse(is.na(artist_ids), "", artist_ids), "|", fixed = TRUE)
+  map_lgl(ids, function(v) any(v %in% del))
+}
+
+# update_deleted_artists(): compare the artists in your source playlists now
+# with every artist the script has ever seen there (state/artists.csv keeps
+# them all). Anyone no longer on any song, as main or featured artist, is
+# added to state/deleted_artists.csv with today's date. Anyone on that list
+# who is back in your playlists gets today's date as returned_on, so they
+# are no longer treated as deleted. Only called when the source playlists
+# are fully read and up to date, so a half-read copy can't make artists
+# look deleted; MAX_NEW_DELETED is an extra safety stop.
+update_deleted_artists <- function(src) {
+  now_ids <- unique(unlist(strsplit(src$artist_ids[!is.na(src$artist_ids)], "|", fixed = TRUE)))
+  now_ids <- now_ids[nzchar(now_ids)]
+  if (length(now_ids) == 0) return(invisible())
+  known <- ARTISTS$spotify_id[!is.na(ARTISTS$spotify_id) & nzchar(ARTISTS$spotify_id)]
+  new   <- setdiff(setdiff(known, now_ids), deleted_ids())
+  if (length(new) > MAX_NEW_DELETED) {
+    message("Deleted artists: ", length(new), " artists seem to have disappeared at once ",
+            "(more than MAX_NEW_DELETED = ", MAX_NEW_DELETED, "); nothing recorded. ",
+            "Raise MAX_NEW_DELETED if this is right.")
+    TOO_MANY_DELETED <<- TRUE
+    return(invisible())
+  }
+
+  # Artists you added back: mark them as returned.
+  back <- DELETED$spotify_id %in% now_ids & is.na(DELETED$returned_on)
+  if (any(back)) {
+    DELETED$returned_on[back] <<- as.character(TODAY)
+    message("Back in your playlists (no longer deleted): ", paste(DELETED$name[back], collapse = ", "))
+  }
+
+  # Newly deleted artists: add them (replacing an older "returned" row).
+  if (length(new) > 0) {
+    DELETED <<- bind_rows(DELETED[!DELETED$spotify_id %in% new, ],
+                          tibble(spotify_id  = new,
+                                 name        = ARTISTS$name[match(new, ARTISTS$spotify_id)],
+                                 noticed_on  = as.character(TODAY),
+                                 returned_on = NA_character_))
+    message(length(new), " artist(s) deleted from your playlists: ",
+            paste(ARTISTS$name[match(new, ARTISTS$spotify_id)], collapse = ", "))
+  }
+}
+
+# remove_from_playlist(): remove songs (Spotify URIs) from one playlist, 100
+# per request, the most Spotify accepts. Tries the new address (/items) and
+# falls back to the old one (/tracks), which uses a different field name.
+# Returns FALSE if Spotify rejects the request (status 400), e.g. if it
+# refuses songs that are no longer in the playlist.
+remove_from_playlist <- function(pid, uris) {
+  uris <- unique(uris)
+  for (rows in split(seq_along(uris), ceiling(seq_along(uris) / 100))) {
+    ch   <- map(uris[rows], function(u) list(uri = u))
+    resp <- sp_req(sprintf("/playlists/%s/items", pid), method = "DELETE", body = list(items = ch))
+    if (resp_status(resp) %in% c(404, 405)) {
+      resp <- sp_req(sprintf("/playlists/%s/tracks", pid), method = "DELETE", body = list(tracks = ch))
+    }
+    if (resp_status(resp) == 400) return(FALSE)
+    check_resp(resp)
+  }
+  TRUE
+}
+
+# read_playlist_songs(): read a playlist's songs from Spotify (one request
+# per 50 songs). Used for release playlists the script has no record of.
+read_playlist_songs <- function(pid) {
+  tracks_to_tibble(map(sp_get_all(playlist_paths(pid)), item_track))
+}
+
+# clean_release_playlists(): remove songs by deleted artists from every
+# playlist in your library whose name starts with RELEASE_PLAYLIST_PREFIX.
+#   - A playlist is checked if it was never checked, or was last checked
+#     before the newest deleted artist was noticed.
+#   - The songs come from the script's own record (week_songs.csv: no
+#     requests) when it has one; older playlists are read from Spotify.
+#   - If Spotify rejects a removal based on the record (e.g. you already
+#     removed a song yourself), the playlist is read and only the songs
+#     still in it are removed.
+#   - Removed songs are also taken out of week_songs.csv, so they don't
+#     count for muting when you later delete the playlist.
+#   - Stops (and continues next run) when the request budget runs low.
+#   - A playlist that can't be changed (an error) is logged and marked as
+#     checked, so it isn't retried every day.
+clean_release_playlists <- function() {
+  del <- deleted_ids()
+  if (length(del) == 0 || is.null(MY_PL)) return(invisible())
+  newest <- max(as_day(DELETED$noticed_on[is.na(DELETED$returned_on)]), na.rm = TRUE)
+  rel    <- MY_PL[startsWith(MY_PL$name, RELEASE_PLAYLIST_PREFIX), ]
+  last   <- as_day(CLEANED$cleaned_on[match(rel$id, CLEANED$playlist_id)])
+  rel    <- rel[is.na(last) | last < newest, ]
+  if (nrow(rel) == 0) {
+    message("No release playlists need checking.")
+    return(invisible())
+  }
+  message(nrow(rel), " release playlist(s) to check.")
+
+  for (k in seq_len(nrow(rel))) {
+    check_time()
+    pid <- rel$id[k]
+    rec <- WEEK_SONGS[WEEK_SONGS$playlist_id %in% pid, ]
+
+    # Enough requests left? Reading costs one per 50 songs; removing one
+    # per 100 songs (a few kept spare).
+    need <- if (nrow(rec) > 0) 3 else ceiling((rel$total[k] %|na|% 500) / 50) + 3
+    if (budget_left() <= SPOTIFY_RESERVE + need) {
+      message("Stopping to keep requests free; the rest are checked next run.")
+      break
+    }
+
+    removed <- tryCatch({
+      songs <- if (nrow(rec) > 0) rec else read_playlist_songs(pid)
+      hit   <- songs$uri[has_deleted_artist(songs$artist_ids)]
+      if (length(hit) > 0 && !remove_from_playlist(pid, hit)) {
+        now <- read_playlist_songs(pid)
+        hit <- intersect(hit, now$uri)
+        if (length(hit) > 0 && !remove_from_playlist(pid, hit)) {
+          stop("Spotify rejected the removal.", call. = FALSE)
+        }
+      }
+      WEEK_SONGS <<- WEEK_SONGS[!(WEEK_SONGS$playlist_id %in% pid & WEEK_SONGS$uri %in% hit), ]
+      if (length(hit) > 0) message("  '", rel$name[k], "': removed ", length(hit), " song(s).")
+      as.character(length(hit))
+    },
+    spotify_stop = function(e) stop(e),
+    time_stop    = function(e) stop(e),
+    error        = function(e) {
+      message("  '", rel$name[k], "': could not be cleaned (", conditionMessage(e), ").")
+      "failed"
+    })
+
+    # Note the check, adding to the earlier total of removed songs.
+    prev <- suppressWarnings(as.integer(CLEANED$removed[CLEANED$playlist_id == pid][1])) %|na|% 0L
+    CLEANED <<- bind_rows(CLEANED[CLEANED$playlist_id != pid, ],
+                          tibble(playlist_id = pid, name = rel$name[k],
+                                 cleaned_on  = as.character(TODAY),
+                                 removed     = if (removed == "failed") "failed"
+                                               else as.character(prev + as.integer(removed))))
+    save_state()
+  }
+}
+
 # ---- Running the phases -----------------------------------------------------
 
 # Flags that record why a run stopped early:
@@ -1269,10 +1454,13 @@ tryCatch({
     message("== Muting: checking for deleted weekly playlists")
     judge_deleted_weeks(src, art)
     unmute_returning(src)
+    message("== Deleted artists: checking your source playlists")
+    update_deleted_artists(src)
     save_state()
   } else {
-    message("Muting check postponed: your source playlists are not up to date in this run.")
+    message("Muting and deleted-artist checks postponed: your source playlists are not up to date in this run.")
   }
+  message(length(deleted_ids()), " artist(s) on the deleted list.")
   muted <- ARTISTS$spotify_id[!is.na(ARTISTS$muted_on)]
   message(length(muted), " artist(s) muted.")
 
@@ -1436,6 +1624,16 @@ tryCatch({
   message(length(done), " release(s) looked up; ", nrow(STAGED),
           " song(s) staged for the next playlist; ", nrow(PENDING), " release(s) still pending.")
 
+  # == 4b. Spotify: remove deleted artists' songs from release playlists =====
+  # Uses the requests left after the lookups. Not on Thursdays and Fridays,
+  # or when the weekly playlist is due, to keep the budget for the playlist.
+  if (spotify_ok() && !PLAYLIST_DUE && !(WEEKDAY %in% c(BUILD_DAY, PUBLISH_DAY)) &&
+      length(deleted_ids()) > 0) {
+    message("== 4b. Removing deleted artists' songs from release playlists")
+    run_phase(clean_release_playlists())
+    save_state()
+  }
+
   # == 5. Spotify: build (Thursday) or finish (Friday) this week's playlist ==
   if (PLAYLIST_DUE) {
     message("== 5. ", if (BUILD_DUE) "Creating '" else "Finishing '", PL_NAME, "'")
@@ -1566,6 +1764,17 @@ tryCatch({
 # workflow's "Save progress" step still commits it.
 if (BLOCKED) {
   message("Spotify blocked further requests. Progress is saved; the next run will continue.")
+  quit(save = "no", status = 1)
+}
+
+# If too many artists seemed deleted at once (MAX_NEW_DELETED), also end with
+# an error status, so the run shows as failed (red) and you get GitHub's
+# email. Everything else in the run has finished and is saved; only the
+# deleted-artists list was left unchanged.
+if (TOO_MANY_DELETED) {
+  message("WARNING: more than MAX_NEW_DELETED artists seemed deleted at once; the deleted-artists ",
+          "list was not updated. Check your playlists, or raise MAX_NEW_DELETED if it is right.")
+  spotify_log_done()
   quit(save = "no", status = 1)
 }
 
