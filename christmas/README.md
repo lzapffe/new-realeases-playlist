@@ -11,7 +11,7 @@ This makes 11 private playlists, such as "Christmas × Country" and "Christmas �
 
 Each run uses at most **50 Spotify requests** and then stops, saving its progress in `christmas/state/`. All 11 playlists need about 400 requests, so **expect about eight runs**. The log ends with "Still to make: …" or "All playlists are made".
 
-The script refuses to run on Wednesdays, Thursdays and Fridays. The workflow also shares a queue with the daily new-releases run, so the two never use Spotify at the same time.
+Since 10 December 2026 the scripts run on any day (the old Wednesday–Friday block was removed). Start them after the daily 10:17 run has finished. The workflow also shares a queue with the daily new-releases run, so the two never use Spotify at the same time.
 
 ## Setup (once)
 
@@ -34,7 +34,7 @@ All of this is done on github.com in the **new-realeases-playlist** repository.
 
 When the time comes:
 1. Go to **Actions**, then **Christmas genre playlists**, then **Run workflow**.
-2. Pick a **Monday or Tuesday afternoon**, after the daily 10:17 run has finished. Do one run per day.
+2. Start it after the daily 10:17 run has finished (after about 11:00). Do one run per day.
 3. Repeat on the following Mondays and Tuesdays until the log says "All playlists are made".
 
 If a genre ends with "only N songs found", add more Last.fm tags for it in `GENRES` and run again. For example, you could add "americana" for Country.
@@ -95,7 +95,7 @@ It leaves out songs you already have, and every song in the first Country playli
 - An artist is country if Last.fm tags them with one of `COUNTRY_TAGS`. The tags are saved in `christmas/state/artist_tags.csv`, so only the first run is slow (about 30–40 minutes for all your artists).
 - A song is a Christmas song if its title has a word or phrase from `CHRISTMAS_WORDS`, such as "christmas", "santa" or "silent night". Add words there if songs are missed.
 
-**Spotify:** at most 50 requests per run: one search per song plus a few to read your playlists and make the playlist. Like the other Christmas script, it refuses to run on Wednesdays, Thursdays and Fridays. If it doesn't find 35 songs in one run, run it again the next Monday or Tuesday.
+**Spotify:** at most 50 requests per run: one search per song plus a few to read your playlists and make the playlist. If it doesn't find 35 songs in one run, run it again another day.
 
 **Files it writes** in `christmas/state/`:
 - `my_taste_picks.csv`: the songs, why each was picked, and when it was added.

@@ -31,10 +31,9 @@
 # next run continues where this one stopped. Run it until the log says all
 # playlists are made (about eight runs of 50 requests).
 #
-# Started by hand from the Actions tab ("Christmas genre playlists"). It
-# only runs Saturday to Tuesday: Thursday and Friday need the shared Spotify
-# quota for the weekly new-releases playlist, and skipping Wednesday means
-# that even if Spotify ever blocks requests for a day, it has cleared by then.
+# Started by hand from the Actions tab ("Christmas genre playlists"). It runs
+# on any day (the Wednesday-Friday block was removed 10 Dec 2026, Linn: she
+# checks with Claude before each run). Run it after the daily run (~11:00).
 #
 # Needs: SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET, SPOTIFY_REFRESH_TOKEN (the
 # same secrets as the new-releases script) and LASTFM_API_KEY.
@@ -110,26 +109,11 @@ CHRISTMAS_POOL_PAGES <- 10     # pages of 100 "christmas" songs used as filler;
 MIN_ARTIST_TAG       <- 20     # how strongly (0-100) an artist must be tagged
 MAX_SPOTIFY_REQUESTS <- 50     # per run; keeps the day's total below the quota
 PLAYLIST_PUBLIC      <- FALSE  # the Christmas playlists are private
-BLOCKED_DAYS         <- c(3, 4, 5) # Wed, Thu, Fri (1 = Monday): don't run, so a
-                                    # rare Spotify block clears before Thursday
 STATE_DIR            <- "christmas/state"
 
 # Base addresses of the two APIs.
 LASTFM <- "https://ws.audioscrobbler.com/2.0/"
 SP     <- "https://api.spotify.com/v1"
-
-# ---- Safety check: not on Thursdays and Fridays -------------------------------
-
-# Today's weekday in Oslo time. On Thursdays and Fridays the new-releases
-# script needs the Spotify quota for the weekly playlist, so stop right away.
-WEEKDAY <- as.POSIXlt(Sys.time(), tz = "Europe/Oslo")$wday   # 0 = Sunday
-WEEKDAY <- if (WEEKDAY == 0) 7 else WEEKDAY
-if (WEEKDAY %in% BLOCKED_DAYS) {
-  message("This doesn't run on Wednesdays, Thursdays or Fridays, to keep the ",
-          "Spotify quota safe for the weekly new-releases playlist. Nothing was ",
-          "done; please run it on a Monday or Tuesday.")
-  quit(save = "no", status = 0)
-}
 
 # Log this run in state/spotify_request_log.csv when it ends (shared helper,
 # see spotify_log.R in the repository's top folder), to learn Spotify's limit.
@@ -656,7 +640,7 @@ if (length(waiting) > 0) {
 if (length(left) == 0) {
   message("All playlists with enough candidates are made. Check the overview for new tags.")
 } else {
-  message("Still to make: ", paste(left, collapse = ", "), ". Run again on a Monday or Tuesday.")
+  message("Still to make: ", paste(left, collapse = ", "), ". Run again on another day.")
 }
 
 # Mark the run as finished in the Spotify request log.

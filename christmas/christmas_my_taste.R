@@ -34,7 +34,8 @@
 # has been searched and it has at least MIN_SONGS).
 #
 # Started by hand from the Actions tab ("Christmas: Country my taste").
-# Refuses to run on Wednesdays, Thursdays and Fridays, like christmas_genres.R.
+# Runs on any day (no weekday block since 10 Dec 2026); run it after the
+# daily run (~11:00).
 #
 # Needs: SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET, SPOTIFY_REFRESH_TOKEN and
 # LASTFM_API_KEY (the same secrets as christmas_genres.R).
@@ -98,25 +99,11 @@ MIN_SONGS            <- 10     # made anyway with this many, if every candidate 
 MAX_SPOTIFY_REQUESTS <- 50     # per run; keeps the day's total below the quota
 RETRY_AFTER_DAYS     <- 365    # songs not found on Spotify are searched again after this
 PLAYLIST_PUBLIC      <- FALSE  # the playlist is private
-BLOCKED_DAYS         <- c(3, 4, 5) # Wed, Thu, Fri (1 = Monday): don't run
 STATE_DIR            <- "christmas/state"
 
 # Base addresses of the two APIs.
 LASTFM <- "https://ws.audioscrobbler.com/2.0/"
 SP     <- "https://api.spotify.com/v1"
-
-# ---- Safety check: not on Wednesdays, Thursdays and Fridays ------------------
-
-# Today's weekday in Oslo time; stop right away on a blocked day, so the
-# Spotify quota stays free for the weekly new-releases playlist.
-WEEKDAY <- as.POSIXlt(Sys.time(), tz = "Europe/Oslo")$wday   # 0 = Sunday
-WEEKDAY <- if (WEEKDAY == 0) 7 else WEEKDAY
-if (WEEKDAY %in% BLOCKED_DAYS) {
-  message("This doesn't run on Wednesdays, Thursdays or Fridays, to keep the ",
-          "Spotify quota safe for the weekly new-releases playlist. Nothing was ",
-          "done; please run it on a Monday or Tuesday.")
-  quit(save = "no", status = 0)
-}
 
 # Log this run in state/spotify_request_log.csv when it ends (shared helper).
 source("spotify_log.R")
@@ -498,7 +485,7 @@ searched_all <- all(cand$key %in% c(SEARCHES$key, PICKS$key))
 finished <- nrow(PICKS) >= SONGS_PER_PLAYLIST || (searched_all && nrow(PICKS) >= MIN_SONGS)
 new <- which(is.na(PICKS$added_on))
 if (!finished) {
-  message("Not enough songs yet; run again on a Monday or Tuesday to continue.")
+  message("Not enough songs yet; run again on another day to continue.")
 } else if (length(new) > 0 && budget_left() >= 2) {
   pid <- MADE$playlist_id[1]
   if (is.na(pid)) {

@@ -119,6 +119,9 @@ SPOTIFY_RESERVE      <- 10     # requests always kept free at the end of a phase
 SPOTIFY_PACE         <- 0.5    # seconds between Spotify requests
 DEEZER_PACE          <- 0.1    # seconds between Deezer requests (limit: 50 per 5 s)
 MAX_WAIT             <- 120    # stop instead of waiting longer than this (seconds)
+SERVER_ERROR_TRIES   <- 6      # tries on a Spotify server error (500/502/503) before
+                               # giving up; waits 5, 10, 20, 40, 60 s in between
+                               # (about 2 minutes in all). Added 10 Dec 2026.
 MAX_RUNTIME_MIN      <- 300    # stop and save progress after this many minutes
 MAX_ATTEMPTS         <- 3      # give up on a release not found on Spotify after N tries
 STATE_DIR            <- "state" # folder where progress and playlist copies are saved
@@ -408,6 +411,7 @@ TOKEN_TIME   <- Sys.time()
 SPOTIFY_USED <- 0
 BLOCKED      <- FALSE
 TOO_MANY_DELETED <- FALSE  # set if MAX_NEW_DELETED is hit (the run then ends red)
+SERVER_ERROR     <- FALSE  # set if Spotify kept giving server errors (the run then ends red)
 
 # Log this run in state/spotify_request_log.csv when it ends (shared helper,
 # see spotify_log.R), to learn Spotify's limit over time.
@@ -442,9 +446,13 @@ budget_left <- function() MAX_SPOTIFY_REQUESTS - SPOTIFY_USED
 #   3. sends the request with the access token,
 #   4. retries automatically on temporary errors (server errors 500/502/503,
 #      or a short "wait N seconds" 429) - but NOT on quota errors or waits
-#      longer than MAX_WAIT,
+#      longer than MAX_WAIT. Server errors are tried SERVER_ERROR_TRIES
+#      times, waiting longer each time (5 s up to 60 s),
 #   5. if Spotify still refuses (429), marks BLOCKED and stops the phase with
-#      a message showing Spotify's reason and requested wait.
+#      a message showing Spotify's reason and requested wait,
+#   6. if Spotify still gives a server error, marks SERVER_ERROR and stops
+#      the Spotify work for this run calmly (progress is saved, the rest
+#      continues next run) instead of crashing.
 # Other errors (like 404) are returned to the caller to handle.
 # path_or_url can be a path like "/me/playlists" or a full URL (Spotify gives
 # full URLs for "next page"). body is sent as JSON; query adds ?a=b&c=d.
@@ -462,7 +470,8 @@ sp_req <- function(path_or_url, method = "GET", body = NULL, query = list()) {
     req_auth_bearer_token(TOKEN) |>
     req_method(method) |>
     req_retry(
-      max_tries = 4,
+      max_tries = SERVER_ERROR_TRIES,
+      backoff = function(i) min(60, 5 * 2^(i - 1)),
       is_transient = function(r) {
         st <- resp_status(r)
         if (st == 429) {
@@ -485,6 +494,11 @@ sp_req <- function(path_or_url, method = "GET", body = NULL, query = list()) {
   if (resp_status(resp) == 401) {
     refresh_token()
     resp <- req_perform(req_auth_bearer_token(req, TOKEN))
+  }
+  if (resp_status(resp) %in% c(500, 502, 503)) {
+    SERVER_ERROR <<- TRUE
+    stop_run(sprintf("Spotify kept giving a server error (HTTP %d) for about 2 minutes; the Spotify work stops for this run and continues next run.",
+                     resp_status(resp)), "spotify_stop")
   }
   if (resp_status(resp) == 429) {
     BLOCKED <<- TRUE
@@ -1764,6 +1778,14 @@ tryCatch({
 # workflow's "Save progress" step still commits it.
 if (BLOCKED) {
   message("Spotify blocked further requests. Progress is saved; the next run will continue.")
+  quit(save = "no", status = 1)
+}
+
+# If Spotify kept giving server errors, also end with an error status, so
+# the run shows as failed (red). Everything is saved; the next run continues.
+if (SERVER_ERROR) {
+  message("Spotify kept giving server errors (its own problem, not a block). ",
+          "Progress is saved; the next run will continue.")
   quit(save = "no", status = 1)
 }
 
