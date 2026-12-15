@@ -4,11 +4,13 @@
 # Goal: a second Country Christmas playlist, "Christmas × Country (my taste)",
 # with songs picked to fit YOUR music instead of the genre's most popular
 # Christmas songs. The first playlist ("Christmas × Country") is not touched.
+# Since 15 Dec 2026 your OWN artists are left out here (Linn): their
+# Christmas songs go in "Christmas × My artists" (christmas_my_artists.R),
+# so this playlist is for artists you don't have yet.
 #
 # Order in which songs are picked (the first 35 found on Spotify are used):
 #   1. "your artist"    - Christmas songs by the country artists you already
-#                         have in Everything everything (artists you have more
-#                         songs by come first).
+#                         have. Off since 15 Dec 2026 (INCLUDE_OWN_ARTISTS).
 #   2. "similar artist" - Christmas songs by country artists that Last.fm calls
 #                         similar to your country artists (artists similar to
 #                         more of yours come first).
@@ -18,7 +20,9 @@
 #   4. "artist genre"   - the old filler: popular Christmas songs whose ARTIST
 #                         is tagged country. Off by default (USE_FILLER).
 # Left out: songs you already have (exact title and artists, or the same
-# Spotify song), and every song in the first Country playlist.
+# Spotify song), every song in the first Country playlist, every song in
+# "Christmas × My artists", and (with INCLUDE_OWN_ARTISTS off) every song
+# whose main artist is in your playlists.
 #
 # How it finds things (all on Last.fm, free; no Spotify requests):
 #   - Your artists' tags: one Last.fm request per artist in Everything
@@ -81,6 +85,10 @@ MAX_SIMILAR_ARTISTS   <- 80   # similar country artists used in total
 # the song sounds like). Off (Linn, 9 Dec 2026). TRUE = use it at the very
 # end, only if the other groups don't give enough songs.
 USE_FILLER <- FALSE
+
+# Your own artists' Christmas songs (group 1). Off (Linn, 15 Dec 2026): they
+# are in "Christmas × My artists" instead. TRUE = put them first again.
+INCLUDE_OWN_ARTISTS <- FALSE
 
 # A song counts as a Christmas song if its title contains one of these
 # (lowercase; whole words or phrases). Add more if you notice songs missing.
@@ -166,6 +174,7 @@ ART_TAGS   <- read_state("artist_tags.csv", c("artist", "tags"))
 XMAS_KNOWN <- read_state("christmas_known.csv", c("uri", "key", "exact", "snapshot"))
 CANDS      <- read_state("candidates.csv", c("genre", "key", "title", "artist", "source", "first_seen"))
 OLD_PICKS  <- read_state("picks.csv", c("genre", "key", "uri", "title", "artist", "source", "added_on"))
+MY_ART_PICKS <- read_state("my_artists_picks.csv", c("key", "uri", "title", "artist", "added_on"))
 PICKS      <- read_state("my_taste_picks.csv", c("key", "uri", "title", "artist", "source", "added_on"))
 MADE       <- read_state("my_taste_playlist.csv", c("name", "playlist_id", "n_songs", "made_on"))
 
@@ -378,9 +387,9 @@ save_all()
 message("== 2. Collecting candidates from Last.fm")
 
 # 2a. Christmas songs by your country artists (most songs in your library first).
-yours <- map_dfr(my_country$artist, christmas_songs) |>
-  mutate(source = "your artist")
-message(nrow(yours), " Christmas songs by your country artists.")
+yours <- if (INCLUDE_OWN_ARTISTS) map_dfr(my_country$artist, christmas_songs) else tibble(title = character(), artist = character())
+yours <- yours |> mutate(source = rep("your artist", nrow(yours)))
+if (INCLUDE_OWN_ARTISTS) message(nrow(yours), " Christmas songs by your country artists.")
 
 # 2b. Similar country artists: ask Last.fm for artists similar to each of
 # your country artists, keep those you don't have yet that are tagged
@@ -405,11 +414,13 @@ if (!USE_FILLER) filler <- filler[0, ]
 
 # 2d. All candidates in that order, one per song, without songs you have and
 # without anything in the first Country playlist.
-old_keys <- OLD_PICKS$key[OLD_PICKS$genre == OLD_GENRE]
-old_uris <- OLD_PICKS$uri[OLD_PICKS$genre == OLD_GENRE]
+old_keys <- c(OLD_PICKS$key[OLD_PICKS$genre == OLD_GENRE], MY_ART_PICKS$key)
+old_uris <- c(OLD_PICKS$uri[OLD_PICKS$genre == OLD_GENRE], MY_ART_PICKS$uri)
+mine     <- tolower(my_artists$artist)
 cand <- bind_rows(yours, similar, tagged, filler) |>
   mutate(key = norm_key(title, artist)) |>
-  filter(nzchar(key), !exact_key(title, artist) %in% known_exact, !key %in% old_keys) |>
+  filter(nzchar(key), !exact_key(title, artist) %in% known_exact, !key %in% old_keys,
+         INCLUDE_OWN_ARTISTS | !main_artist(artist) %in% mine) |>
   distinct(key, .keep_all = TRUE)
 message(nrow(cand), " candidates in total: ",
         paste(sprintf("%d %s", as.integer(table(cand$source)[unique(cand$source)]), unique(cand$source)),
@@ -490,7 +501,7 @@ if (!finished) {
   pid <- MADE$playlist_id[1]
   if (is.na(pid)) {
     pid <- create_playlist(list(name = PLAYLIST_NAME, public = PLAYLIST_PUBLIC,
-                                description = "Country Christmas songs picked from your own artists and similar ones."))
+                                description = "Country Christmas songs by artists similar to yours."))
     MADE <- tibble(name = PLAYLIST_NAME, playlist_id = pid, n_songs = "0",
                    made_on = as.character(Sys.Date()))
     message("Made '", PLAYLIST_NAME, "'.")

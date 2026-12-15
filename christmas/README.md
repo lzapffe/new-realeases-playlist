@@ -80,24 +80,31 @@ Each run writes `christmas/genre_overview.xlsx`: one row per Last.fm tag found i
 
 **Editing the file:** pull the latest version first, edit and save it in Excel, then commit and push. Don't push it while a Christmas run is going, or the run's own save can clash with yours.
 
+## Christmas × My artists
+
+Added 15 December 2026. One long playlist with every Christmas song by the artists in your playlists (Everything everything Part 1/2 and the Christmas edition), whatever the genre, except songs you already have. Script: [christmas_my_artists.R](christmas_my_artists.R), workflow: [christmas-my-artists.yml](christmas-my-artists.yml) ("Christmas: My artists" in the Actions tab).
+
+**How it works:**
+1. **Last.fm (free).** For each of your artists, it looks through their top songs for titles with a Christmas word or song title (`CHRISTMAS_WORDS`). Each artist is looked up once, and again after `RECHECK_ARTIST_DAYS`. The first run looks up all ~5,300 artists, about 45–60 minutes. Later runs only look up new artists.
+2. **Spotify search.** It searches for the songs, at one request per song, with artists you have more songs by first. Each run uses at most 50 requests.
+3. **Adding.** The first run creates the playlist. Every run adds the songs it found, so the playlist keeps growing.
+
+**Run it again on later days until the log says "All songs are in the playlist".** Artists you add later are picked up by the next run. Files in `christmas/state/`: `my_artists_candidates.csv` (all Christmas songs found), `my_artists_picks.csv` (songs in the playlist), `my_artists_checked.csv` (artists looked up) and `my_artists_playlist.csv`.
+
 ## Christmas × Country (my taste)
 
-Added 9 December 2026. A second Country playlist, picked to fit your own music. It doesn't change the first one. Script: [christmas_my_taste.R](christmas_my_taste.R), workflow: [christmas-my-taste.yml](christmas-my-taste.yml) ("Christmas: Country my taste" in the Actions tab).
+Added 9 December 2026, changed 15 December 2026. A second Country playlist with Country Christmas songs by artists you don't have yet. Your own artists' Christmas songs are in "Christmas × My artists" instead. It doesn't change the first Country playlist. Script: [christmas_my_taste.R](christmas_my_taste.R), workflow: [christmas-my-taste.yml](christmas-my-taste.yml) ("Christmas: Country my taste" in the Actions tab). **Run "My artists" first**, so songs already in that playlist are left out here.
 
 **How it picks songs**, in this order, until it has 35:
-1. Christmas songs by the country artists already in Everything everything. Artists you have more songs by come first.
-2. Christmas songs by country artists that Last.fm calls similar to yours. Artists similar to more of yours come first.
-3. Songs tagged "country christmas" or "christmas country" on Last.fm (reused from the first script's candidates).
+1. Christmas songs by country artists that Last.fm calls similar to your country artists. Artists similar to more of yours come first.
+2. Songs tagged "country christmas" or "christmas country" on Last.fm (reused from the first script's candidates).
 
-It leaves out songs you already have, and every song in the first Country playlist. The old filler (popular Christmas songs by artists tagged country) is off; set `USE_FILLER <- TRUE` to use it last.
+It leaves out songs you already have, songs by your own artists, songs in "Christmas × My artists", and every song in the first Country playlist. The old filler (popular Christmas songs by artists tagged country) is off; set `USE_FILLER <- TRUE` to use it last. To put your own artists back in first, set `INCLUDE_OWN_ARTISTS <- TRUE`.
 
 **How it knows what's country and what's Christmas:**
 - An artist is country if Last.fm tags them with one of `COUNTRY_TAGS`. The tags are saved in `christmas/state/artist_tags.csv`, so only the first run is slow (about 30–40 minutes for all your artists).
-- A song is a Christmas song if its title has a word or phrase from `CHRISTMAS_WORDS`, such as "christmas", "santa" or "silent night". Add words there if songs are missed.
+- A song is a Christmas song if its title has a word or phrase from `CHRISTMAS_WORDS`.
 
-**Spotify:** at most 50 requests per run: one search per song plus a few to read your playlists and make the playlist. If it doesn't find 35 songs in one run, run it again another day.
+**Spotify:** at most 50 requests per run. If it doesn't find 35 songs in one run, run it again another day.
 
-**Files it writes** in `christmas/state/`:
-- `my_taste_picks.csv`: the songs, why each was picked, and when it was added.
-- `my_taste_artists.csv`: your country artists and the similar ones it used.
-- `my_taste_playlist.csv`: the playlist's Spotify ID.
+**Files it writes** in `christmas/state/`: `my_taste_picks.csv` (the songs and why each was picked), `my_taste_artists.csv` (your country artists and the similar ones it used) and `my_taste_playlist.csv`.
