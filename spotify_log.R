@@ -26,6 +26,7 @@ SPOTIFY_LOG$finished    <- FALSE
 SPOTIFY_LOG$count       <- 0
 SPOTIFY_LOG$retry_after <- NA_character_
 SPOTIFY_LOG$reason      <- NA_character_
+SPOTIFY_LOG$note        <- NA_character_
 
 # oslo_time(): a time as "2026-11-02 10:20:01" in Oslo time.
 oslo_time <- function(t) format(t, "%Y-%m-%d %H:%M:%S", tz = "Europe/Oslo")
@@ -53,6 +54,12 @@ spotify_log_429 <- function(retry_after = NA, reason = NA) {
   SPOTIFY_LOG$reason      <- as.character(reason %||% NA)
 }
 
+# spotify_log_note(): add a short note to this run's log line (several notes
+# are joined with "; "). Used e.g. when a short block was waited out.
+spotify_log_note <- function(text) {
+  SPOTIFY_LOG$note <- if (is.na(SPOTIFY_LOG$note)) text else paste(SPOTIFY_LOG$note, text, sep = "; ")
+}
+
 # spotify_log_done(): call as the script's very last line, so the log says
 # "finished" instead of "stopped early".
 spotify_log_done <- function() SPOTIFY_LOG$finished <- TRUE
@@ -75,7 +82,7 @@ spotify_log_write <- function() {
     result        = result,
     retry_after_s = SPOTIFY_LOG$retry_after,
     reason        = SPOTIFY_LOG$reason,
-    note          = NA_character_
+    note          = SPOTIFY_LOG$note
   )
   tryCatch({
     dir.create(dirname(SPOTIFY_LOG_FILE), showWarnings = FALSE, recursive = TRUE)

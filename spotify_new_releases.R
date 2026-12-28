@@ -122,6 +122,11 @@ MAX_WAIT             <- 120    # stop instead of waiting longer than this (secon
 SERVER_ERROR_TRIES   <- 6      # tries on a Spotify server error (500/502/503) before
                                # giving up; waits 5, 10, 20, 40, 60 s in between
                                # (about 2 minutes in all). Added 10 Dec 2026.
+BLOCK_WAIT_MAX       <- 900    # on a Spotify block (429) asking for at most this many
+                               # seconds (15 min), wait it out and carry on
+                               # instead of stopping. Added 28 Dec 2026.
+BLOCK_WAITS_MAX      <- 2      # wait out at most this many blocks per run;
+                               # the next block stops the run as before
 MAX_RUNTIME_MIN      <- 300    # stop and save progress after this many minutes
 MAX_ATTEMPTS         <- 3      # give up on a release not found on Spotify after N tries
 STATE_DIR            <- "state" # folder where progress and playlist copies are saved
@@ -440,6 +445,9 @@ spotify_reason <- function(resp) {
 # budget_left(): how many Spotify requests remain in this run's budget.
 budget_left <- function() MAX_SPOTIFY_REQUESTS - SPOTIFY_USED
 
+# BLOCK_WAITS counts how many short Spotify blocks this run has waited out.
+BLOCK_WAITS <- 0
+
 # sp_req(): the ONE place where every Spotify request is made. It:
 #   1. stops the phase if this run's request budget is used up,
 #   2. counts the request and waits SPOTIFY_PACE seconds (steady pace),
@@ -448,8 +456,12 @@ budget_left <- function() MAX_SPOTIFY_REQUESTS - SPOTIFY_USED
 #      or a short "wait N seconds" 429) - but NOT on quota errors or waits
 #      longer than MAX_WAIT. Server errors are tried SERVER_ERROR_TRIES
 #      times, waiting longer each time (5 s up to 60 s),
-#   5. if Spotify still refuses (429), marks BLOCKED and stops the phase with
-#      a message showing Spotify's reason and requested wait,
+#   5. if Spotify still refuses (429) but asks for a wait of at most
+#      BLOCK_WAIT_MAX seconds, waits that long plus 1 minute and sends the
+#      same request again (at most BLOCK_WAITS_MAX times per run; each wait
+#      is noted in the request log),
+#   5b. otherwise marks BLOCKED and stops the phase with a message showing
+#      Spotify's reason and requested wait,
 #   6. if Spotify still gives a server error, marks SERVER_ERROR and stops
 #      the Spotify work for this run calmly (progress is saved, the rest
 #      continues next run) instead of crashing.
@@ -499,6 +511,24 @@ sp_req <- function(path_or_url, method = "GET", body = NULL, query = list()) {
     SERVER_ERROR <<- TRUE
     stop_run(sprintf("Spotify kept giving a server error (HTTP %d) for about 2 minutes; the Spotify work stops for this run and continues next run.",
                      resp_status(resp)), "spotify_stop")
+  }
+  # A short block: wait it out and send the same request again (this counts
+  # as one more request), as long as this run hasn't used up its waits.
+  if (resp_status(resp) == 429) {
+    ra <- suppressWarnings(as.numeric(resp_header(resp, "Retry-After") %||% NA))
+    # Also only if the wait still fits within MAX_RUNTIME_MIN, so the
+    # workflow's own time limit can never cut the run off before it saves.
+    mins_used <- as.numeric(difftime(Sys.time(), START, units = "mins"))
+    if (!is.na(ra) && ra <= BLOCK_WAIT_MAX && BLOCK_WAITS < BLOCK_WAITS_MAX &&
+        mins_used + (ra + 60) / 60 < MAX_RUNTIME_MIN) {
+      BLOCK_WAITS <<- BLOCK_WAITS + 1
+      message(sprintf("Spotify blocked for %d s (HTTP 429, reason: %s); waiting %.1f min and trying again (wait %d of %d this run).",
+                      as.integer(ra), spotify_reason(resp), (ra + 60) / 60, BLOCK_WAITS, BLOCK_WAITS_MAX))
+      spotify_log_note(sprintf("waited %.0f min after 429 (%s, Retry-After %d s)",
+                               (ra + 60) / 60, spotify_reason(resp), as.integer(ra)))
+      Sys.sleep(ra + 60)
+      return(sp_req(path_or_url, method = method, body = body, query = query))
+    }
   }
   if (resp_status(resp) == 429) {
     BLOCKED <<- TRUE
