@@ -53,7 +53,11 @@ jobs:
     # The steps run in order, top to bottom.
     steps:
       # Copy the repository (script and state/ folder) onto the machine.
+      # "ref: main" always takes the newest version of the main branch, also
+      # when a run was queued before your latest push (added 29 Dec 2026).
       - uses: actions/checkout@v5
+        with:
+          ref: main
 
       # Install R. use-public-rspm makes package installation faster by using
       # ready-built packages instead of compiling them.
@@ -95,6 +99,11 @@ jobs:
       #   - "git add state" stages the changed state files,
       #   - "git diff --cached --quiet ||" means: only commit if something
       #     actually changed (avoids empty commits on quiet days),
+      #   - "git pull --rebase" first fetches anything pushed to the repository
+      #     while the script ran (e.g. your own push of a script change) and
+      #     puts the state commit on top of it, so the push isn't refused
+      #     (added 29 Dec 2026). It is tried up to 3 times, 10 seconds apart;
+      #     if all 3 fail, the step fails (red) and you get GitHub's email.
       #   - "git push" uploads the commit to the repository.
       - name: Save progress
         if: always()
@@ -104,5 +113,11 @@ jobs:
             git config user.email "41898183+github-actions[bot]@users.noreply.github.com"
             git add state
             git diff --cached --quiet || git commit -m "Update Spotify state"
-            git push
+            for try in 1 2 3; do
+              git pull --rebase origin main && git push origin HEAD:main && exit 0
+              echo "Saving progress failed (try $try of 3); trying again in 10 seconds."
+              git rebase --abort 2>/dev/null || true
+              sleep 10
+            done
+            exit 1
           fi

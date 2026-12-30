@@ -45,6 +45,15 @@
 # Progress is saved in state/ and committed back to the repository by the
 # workflow, so a run that stops early continues on the next run.
 #
+# Changes after a code review (29 Dec 2026): Deezer outages end the run red
+# instead of looking like a quiet day; more Spotify errors are retried; songs are never sent twice after
+# an error; a weekly playlist is only judged when it has been gone two days
+# in a row; a full re-read keeps the old copy until the new one is complete;
+# artists whose Deezer page keeps giving other artists' releases are sent to
+# the ISRC matching; releases not found on Spotify are saved and tried once
+# more a week later; songs already added in an earlier week are not added
+# again; and each run writes a short summary on its page in GitHub.
+#
 # Needs: SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET, SPOTIFY_REFRESH_TOKEN
 # Optional: FULL_REFRESH=true to read the playlists again from scratch.
 # =============================================================================
@@ -101,7 +110,10 @@ CATCH_UP_DAYS          <- c(6, 7)   # Sat/Sun: finish it then if Friday's run fa
 # Paused 2-17 Nov 2026 for the Christmas and mood runs; switched back on
 # 17 Nov 2026 (Linn). To pause it again, use: FALLBACK_DAYS <- integer(0)
 FALLBACK_DAYS          <- c(6, 7, 1, 2, 3) # Sat-Wed: check unmatched artists on Spotify
-FALLBACK_INTERVAL_DAYS <- 7         # check each unmatched artist at most once a week
+# Check each unmatched artist at most once per this many days. 13 (changed
+# from 7 on 29 Dec 2026, T3 review) still catches everything inside the
+# 14-day release window, at about half the requests.
+FALLBACK_INTERVAL_DAYS <- 13
 # Extra pause (seconds) before each unmatched artist in step 6, on top of
 # SPOTIFY_PACE. Added 25 Nov 2026 as a TEST: the Spotify blocks on 18 and
 # 25 Nov both came during step 6 after ~145-150 requests, so the guess is
@@ -129,6 +141,19 @@ BLOCK_WAITS_MAX      <- 2      # wait out at most this many blocks per run;
                                # the next block stops the run as before
 MAX_RUNTIME_MIN      <- 300    # stop and save progress after this many minutes
 MAX_ATTEMPTS         <- 3      # give up on a release not found on Spotify after N tries
+RETRY_NOT_FOUND_DAYS <- 7      # ...then try it once more after this many days
+                               # (state/not_on_spotify.csv). Added 29 Dec 2026.
+DEEZER_FAIL_LIMIT    <- 10     # after this many Deezer requests in a row that fail
+                               # completely, Deezer counts as down for this run:
+                               # the Deezer steps stop, no artist is marked as
+                               # checked or not found, and the run ends red.
+SKIPS_BEFORE_UNCERTAIN <- 10   # after this many releases in a row from an artist's
+                               # Deezer page that turn out to be by someone else
+                               # on Spotify (with none kept in between), the
+                               # match is changed to "uncertain" so the ISRC
+                               # matching can fix it. Artists confirmed by the
+                               # ISRC matching are never changed. Added 29 Dec 2026.
+REQUEST_TIMEOUT      <- 60     # seconds before a Spotify request is given up
 STATE_DIR            <- "state" # folder where progress and playlist copies are saved
 
 # Artists matched before this date are matched once more (except "manual" ones).
@@ -276,14 +301,29 @@ write_state <- function(df, file) {
 #                    them back later) when they returned
 #   CLEANUP_COLS   - one row per release playlist checked for deleted
 #                    artists: when, and how many songs were removed in total
+#   NOT_FOUND_COLS - releases given up on because they weren't on Spotify
+#                    after MAX_ATTEMPTS tries: tried once more after
+#                    RETRY_NOT_FOUND_DAYS days ("retried" = yes); kept 180 days
+#   ADDED_COLS     - title and artists of every song added to a weekly
+#                    playlist, kept for a year, so a song that was already in
+#                    an earlier week (e.g. a single that is now on the album)
+#                    isn't added again
+# Columns added 29 Dec 2026: artists.csv "skips" (releases in a row skipped
+# as another artist), "flagged_on" (date the match was changed to uncertain
+# because of that) and "isrc_confirmed" (date the ISRC matching confirmed the
+# match); published.csv "missing_since" (first day the playlist was missing
+# from your library); playlists_meta.csv "partial_n"/"partial_last" (progress
+# of a full re-read that hasn't finished yet); pending_releases.csv "retried".
 TRACK_COLS     <- c("uri", "title", "artists", "artist_ids", "artist_names", "isrc")
-META_COLS      <- c("playlist_id", "name", "snapshot", "n_items", "last_uri")
+META_COLS      <- c("playlist_id", "name", "snapshot", "n_items", "last_uri",
+                    "partial_n", "partial_last")
 ARTIST_COLS    <- c("spotify_id", "name", "deezer_id", "deezer_name", "match",
                     "matched_on", "last_checked", "sp_last_checked",
-                    "misses", "last_judged", "muted_on", "songs_at_mute")
+                    "misses", "last_judged", "muted_on", "songs_at_mute",
+                    "skips", "flagged_on", "isrc_confirmed")
 PEND_COLS      <- c("deezer_album_id", "title", "artist", "release_date", "upc",
                     "record_type", "nb_tracks", "first_track_id", "found_on", "attempts",
-                    "deezer_artist_id")
+                    "deezer_artist_id", "retried")
 SKIPPED_COLS   <- c("skipped_on", "artist", "title", "release_date", "your_artist",
                     "spotify_artists", "deezer_album_id")
 SEEN_COLS      <- c("release_id", "found_on")
@@ -292,9 +332,11 @@ STAGED_COLS    <- c("uri", "title", "artists", "artist_ids", "release_id",
 WEEK_SONG_COLS <- c("week", "playlist_id", "uri", "title", "artists", "artist_ids",
                     "release_id", "release_date")
 PUBLISHED_COLS <- c("week", "playlist_id", "status", "created_on", "finished_on",
-                    "n_songs", "judged_on")
+                    "n_songs", "judged_on", "missing_since")
 DELETED_COLS   <- c("spotify_id", "name", "noticed_on", "returned_on")
 CLEANUP_COLS   <- c("playlist_id", "name", "cleaned_on", "removed")
+NOT_FOUND_COLS <- c(PEND_COLS, "dropped_on")
+ADDED_COLS     <- c("added_on", "week", "title", "artists")
 
 # Load the saved state from the previous run (empty tables on the first run).
 META      <- read_state("playlists_meta.csv", META_COLS)
@@ -305,6 +347,37 @@ STAGED    <- read_state("staged_tracks.csv", STAGED_COLS)
 WEEK_SONGS <- read_state("week_songs.csv", WEEK_SONG_COLS)
 DELETED   <- read_state("deleted_artists.csv", DELETED_COLS)
 CLEANED   <- read_state("release_cleanup.csv", CLEANUP_COLS)
+NOT_FOUND <- read_state("not_on_spotify.csv", NOT_FOUND_COLS)
+ADDED     <- read_state("added_songs.csv", ADDED_COLS)
+
+# The first time this version runs, added_songs.csv doesn't exist yet: fill it
+# from the record of the weekly playlists that haven't been judged yet.
+if (nrow(ADDED) == 0 && nrow(WEEK_SONGS) > 0) {
+  ADDED <- WEEK_SONGS |> distinct(week, title, artists) |>
+    mutate(added_on = as.character(TODAY), .before = 1)
+}
+
+# ONE-TIME (29 Dec 2026, can be removed after the first run): on 7 Dec 2026
+# Deezer refused every request while the 60-day rematch ran, so the artists
+# rematched that day were wrongly marked "not_found". Clearing their date
+# makes step 2 match them again (free, Deezer only).
+bad_rematch <- which(ARTISTS$match %in% "not_found" & ARTISTS$matched_on %in% "2026-12-07")
+if (length(bad_rematch) > 0) {
+  ARTISTS$matched_on[bad_rematch] <- NA_character_
+  message(length(bad_rematch), " artist(s) marked not_found during the 7 Dec Deezer outage will be matched again.")
+}
+
+# ONE-TIME (29 Dec 2026, can be removed after the first run): note which
+# artists the ISRC matching confirmed on 18 Nov 2026 (from its report), so
+# they are never flagged as uncertain automatically (see SKIPS_BEFORE_UNCERTAIN).
+if (all(is.na(ARTISTS$isrc_confirmed)) && file.exists("matching/isrc_report.csv")) {
+  rep_isrc <- read.csv("matching/isrc_report.csv", colClasses = "character",
+                       na.strings = "", fileEncoding = "UTF-8")
+  rep_isrc <- rep_isrc[rep_isrc$result %in% "matched", ]
+  i <- match(rep_isrc$spotify_id, ARTISTS$spotify_id)
+  ok <- !is.na(i) & ARTISTS$deezer_id[i] %in% rep_isrc$deezer_id
+  ARTISTS$isrc_confirmed[i[ok]] <- "2026-11-18"
+}
 
 # Load the seen releases. The previous version of the script stored Deezer IDs
 # in a column called deezer_album_id; those are converted to the new "dz:" form.
@@ -331,6 +404,8 @@ PUBLISHED <- PUBLISHED[PUBLISHED_COLS]
 #     file is sorted, not the table in memory, so loops over row numbers in
 #     the script aren't disturbed.
 #   - seen releases older than 180 days are dropped, so the file stays small.
+#   - not_on_spotify.csv and added_songs.csv are pruned (180 days / about a
+#     year), and about_to_be_muted.csv lists artists with 1-2 strikes left.
 #   - muted_artists.csv is a read-only overview of the muted artists, newest
 #     first. To unmute someone by hand, clear their muted_on (and misses) in
 #     artists.csv instead - this file is rewritten on every save.
@@ -345,6 +420,15 @@ save_state <- function() {
   write_state(PUBLISHED, "published.csv")
   write_state(DELETED[order(DELETED$noticed_on, decreasing = TRUE), ], "deleted_artists.csv")
   write_state(CLEANED, "release_cleanup.csv")
+  NOT_FOUND <<- NOT_FOUND |> filter(is.na(as_day(dropped_on)) | as_day(dropped_on) > TODAY - 180)
+  write_state(NOT_FOUND, "not_on_spotify.csv")
+  ADDED <<- ADDED |> filter(is.na(as_day(added_on)) | as_day(added_on) > TODAY - 365)
+  write_state(ADDED, "added_songs.csv")
+  # Artists close to being muted (one or two strikes left), for the run summary.
+  near <- ARTISTS[is.na(ARTISTS$muted_on) &
+                    (suppressWarnings(as.integer(ARTISTS$misses)) %in% (MUTE_AFTER_MISSES - 2):(MUTE_AFTER_MISSES - 1)),
+                  c("spotify_id", "name", "misses", "last_judged")]
+  write_state(near[order(near$misses, decreasing = TRUE), ], "about_to_be_muted.csv")
   muted <- ARTISTS[!is.na(ARTISTS$muted_on), c("spotify_id", "name", "muted_on", "misses")]
   write_state(muted[order(muted$muted_on, decreasing = TRUE), ], "muted_artists.csv")
   SEEN <<- SEEN |> filter(is.na(as_day(found_on)) | as_day(found_on) > TODAY - 180)
@@ -448,27 +532,42 @@ budget_left <- function() MAX_SPOTIFY_REQUESTS - SPOTIFY_USED
 # BLOCK_WAITS counts how many short Spotify blocks this run has waited out.
 BLOCK_WAITS <- 0
 
+# The HTTP codes that mean "Spotify's own server had a problem, try again".
+SERVER_ERRORS <- c(500, 502, 503, 504)
+
+# sp_failed(): TRUE if a reply from sp_req(..., retry = FALSE) means the
+# request may or may not have gone through: no reply at all (dropped
+# connection or timeout) or a server error.
+sp_failed <- function(resp) is.null(resp) || resp_status(resp) %in% SERVER_ERRORS
+
 # sp_req(): the ONE place where every Spotify request is made. It:
 #   1. stops the phase if this run's request budget is used up,
 #   2. counts the request and waits SPOTIFY_PACE seconds (steady pace),
 #   3. sends the request with the access token,
-#   4. retries automatically on temporary errors (server errors 500/502/503,
-#      or a short "wait N seconds" 429) - but NOT on quota errors or waits
-#      longer than MAX_WAIT. Server errors are tried SERVER_ERROR_TRIES
-#      times, waiting longer each time (5 s up to 60 s),
+#   4. retries automatically on temporary errors (server errors 500/502/503/
+#      504, a dropped connection or a request that takes longer than
+#      REQUEST_TIMEOUT, or a short "wait N seconds" 429) - but NOT on quota
+#      errors or waits longer than MAX_WAIT. Server errors are tried
+#      SERVER_ERROR_TRIES times, waiting longer each time (5 s up to 60 s, also
+#      if Spotify asks for a longer wait). Every retry counts as a request.
+#      With retry = FALSE nothing is retried automatically: used for requests
+#      that change something (adding songs, creating a playlist), where a
+#      retry could do it twice; the caller checks and decides instead,
 #   5. if Spotify still refuses (429) but asks for a wait of at most
 #      BLOCK_WAIT_MAX seconds, waits that long plus 1 minute and sends the
 #      same request again (at most BLOCK_WAITS_MAX times per run; each wait
 #      is noted in the request log),
 #   5b. otherwise marks BLOCKED and stops the phase with a message showing
 #      Spotify's reason and requested wait,
-#   6. if Spotify still gives a server error, marks SERVER_ERROR and stops
-#      the Spotify work for this run calmly (progress is saved, the rest
-#      continues next run) instead of crashing.
+#   6. if Spotify still gives a server error or can't be reached, marks
+#      SERVER_ERROR and stops the Spotify work for this run calmly (progress
+#      is saved, the rest continues next run) instead of crashing. With
+#      retry = FALSE, a server error is returned to the caller instead, and
+#      a dropped connection is returned as NULL (see sp_failed()).
 # Other errors (like 404) are returned to the caller to handle.
 # path_or_url can be a path like "/me/playlists" or a full URL (Spotify gives
 # full URLs for "next page"). body is sent as JSON; query adds ?a=b&c=d.
-sp_req <- function(path_or_url, method = "GET", body = NULL, query = list()) {
+sp_req <- function(path_or_url, method = "GET", body = NULL, query = list(), retry = TRUE) {
   if (SPOTIFY_USED >= MAX_SPOTIFY_REQUESTS) {
     stop_run(sprintf("Used the %d Spotify requests allowed per run; continuing next run.",
                      MAX_SPOTIFY_REQUESTS), "spotify_stop")
@@ -481,33 +580,59 @@ sp_req <- function(path_or_url, method = "GET", body = NULL, query = list()) {
   req <- request(url) |>
     req_auth_bearer_token(TOKEN) |>
     req_method(method) |>
-    req_retry(
+    req_timeout(REQUEST_TIMEOUT) |>
+    req_error(is_error = function(r) FALSE)
+  if (retry) {
+    req <- req |> req_retry(
       max_tries = SERVER_ERROR_TRIES,
+      retry_on_failure = TRUE,   # also retry a dropped connection or timeout
       backoff = function(i) min(60, 5 * 2^(i - 1)),
       is_transient = function(r) {
         st <- resp_status(r)
-        if (st == 429) {
+        again <- if (st == 429) {
           wait <- suppressWarnings(as.numeric(resp_header(r, "Retry-After") %||% "0"))
-          return(!is.na(wait) && wait <= MAX_WAIT && spotify_reason(r) != "QUOTA_EXCEEDED")
+          !is.na(wait) && wait <= MAX_WAIT && spotify_reason(r) != "QUOTA_EXCEEDED"
+        } else {
+          st %in% SERVER_ERRORS
         }
-        st %in% c(500, 502, 503)
+        # Count the retry that follows as a request (the last try may be
+        # counted once too many, which errs on the safe side).
+        if (again) SPOTIFY_USED <<- SPOTIFY_USED + 1
+        again
       },
       after = function(r) {
-        ra <- resp_header(r, "Retry-After")
-        if (is.null(ra)) NA else as.numeric(ra) + 1
+        ra <- suppressWarnings(as.numeric(resp_header(r, "Retry-After") %||% NA))
+        if (is.na(ra)) return(NA)
+        # A server error that asks for a long wait gets at most 60 s, so the
+        # whole retry still takes about 2 minutes at most.
+        if (resp_status(r) == 429) ra + 1 else min(ra + 1, 60)
       }
-    ) |>
-    req_error(is_error = function(r) FALSE)
+    )
+  }
   if (length(query)) req <- req_url_query(req, !!!query)
   if (!is.null(body)) req <- req_body_json(req, body, auto_unbox = TRUE)
-  resp <- req_perform(req)
+  # perform(): send the request; a connection that can't be made (after the
+  # retries) gives NULL instead of crashing the script.
+  perform <- function(r) tryCatch(req_perform(r), error = function(e) {
+    message("  Spotify could not be reached: ", conditionMessage(e))
+    NULL
+  })
+  resp <- perform(req)
   # Safety net: if Spotify still says the token is invalid or expired (401),
   # get a new token and send the same request once more with it.
-  if (resp_status(resp) == 401) {
+  if (!is.null(resp) && resp_status(resp) == 401) {
     refresh_token()
-    resp <- req_perform(req_auth_bearer_token(req, TOKEN))
+    resp <- perform(req_auth_bearer_token(req, TOKEN))
   }
-  if (resp_status(resp) %in% c(500, 502, 503)) {
+  # Without automatic retries, the caller handles server errors and dropped
+  # connections (NULL) itself.
+  if (!retry && sp_failed(resp)) return(resp)
+  if (is.null(resp)) {
+    SERVER_ERROR <<- TRUE
+    stop_run("Spotify could not be reached for about 2 minutes; the Spotify work stops for this run and continues next run.",
+             "spotify_stop")
+  }
+  if (resp_status(resp) %in% SERVER_ERRORS) {
     SERVER_ERROR <<- TRUE
     stop_run(sprintf("Spotify kept giving a server error (HTTP %d) for about 2 minutes; the Spotify work stops for this run and continues next run.",
                      resp_status(resp)), "spotify_stop")
@@ -527,7 +652,7 @@ sp_req <- function(path_or_url, method = "GET", body = NULL, query = list()) {
       spotify_log_note(sprintf("waited %.0f min after 429 (%s, Retry-After %d s)",
                                (ra + 60) / 60, spotify_reason(resp), as.integer(ra)))
       Sys.sleep(ra + 60)
-      return(sp_req(path_or_url, method = method, body = body, query = query))
+      return(sp_req(path_or_url, method = method, body = body, query = query, retry = retry))
     }
   }
   if (resp_status(resp) == 429) {
@@ -684,45 +809,92 @@ fetch_my_playlists <- function() {
 #     out, so a big first read can be spread over several runs.
 #   - The version code is only saved once the whole list is read, so an
 #     unfinished copy is never mistaken for a complete one.
+#   - A full re-read of a playlist that already has a complete copy is read
+#     into playlist_<id>.partial.csv (progress in partial_n/partial_last of
+#     playlists_meta.csv), over several runs if needed. The old copy is kept
+#     and used until the new one is finished, then replaced (29 Dec 2026).
+#     Before that change, a re-read that stopped halfway left only part of
+#     the playlist, so the duplicate check missed songs for a few days.
 sync_playlist <- function(pl, allow_full = TRUE) {
 
-  # Load the saved copy and its info row (if any).
-  file  <- pl_file(pl$id)
-  m     <- META[META$playlist_id == pl$id, ]
-  cache <- read_state(file, TRACK_COLS)
+  # Load the saved copy and its info row (if any). has_copy = there is a
+  # complete copy (read to the end at least once), which a re-read must not
+  # overwrite until the new copy is finished.
+  file     <- pl_file(pl$id)
+  part     <- sub("\\.csv$", ".partial.csv", file)
+  m        <- META[META$playlist_id == pl$id, ]
+  has_copy <- nrow(m) == 1 && !is.na(m$snapshot)
+  cache    <- read_state(file, TRACK_COLS)
 
-  # Decide where to start: return early if unchanged, continue from the saved
-  # position, or start from scratch ("fresh"). A playlist that has never been
-  # read is always read, even on Thursdays and Fridays.
-  fresh <- FALSE
+  # Decide where to start:
+  #   - unchanged since the last read: return at once (0 requests),
+  #   - a re-read was started earlier and isn't finished: continue it,
+  #   - otherwise continue from the end of the saved copy ("append"), or read
+  #     from scratch ("rebuild") if the playlist has fewer songs than saved or
+  #     FULL_REFRESH is on.
+  # A rebuild of an existing copy is postponed on Thursdays and Fridays. A
+  # playlist that has never been read is always read, even then.
+  rebuild <- FALSE
   n <- 0L
   last_uri <- ""
-
-  if (nrow(m) == 1 && !FULL_REFRESH) {
-    if (!is.na(m$snapshot) && identical(m$snapshot, pl$snapshot)) return(invisible())
+  if (has_copy && !FULL_REFRESH && identical(m$snapshot, pl$snapshot)) return(invisible())
+  if (nrow(m) == 1 && !is.na(m$partial_n %||% NA)) {
+    rebuild  <- TRUE
+    cache    <- read_state(part, TRACK_COLS)
+    n        <- as.integer(m$partial_n)
+    last_uri <- m$partial_last %||% ""
+  } else if (nrow(m) == 1) {
     n <- as.integer(m$n_items %||% "0")
     last_uri <- m$last_uri %||% ""
-    if (is.na(n) || (!is.na(pl$total) && n > pl$total)) fresh <- TRUE
-  } else {
-    fresh <- TRUE
+    if (FULL_REFRESH || is.na(n) || (!is.na(pl$total) && n > pl$total)) {
+      rebuild <- TRUE
+      n <- 0L
+      last_uri <- ""
+      cache <- empty_tracks()
+    }
   }
-  if (fresh && nrow(m) == 1 && !allow_full) {
+  if (rebuild && has_copy && !allow_full) {
     message("  '", pl$name, "' needs a full re-read; postponed until Saturday.")
     return(invisible())
   }
-  if (fresh) {
-    n <- 0L
-    last_uri <- ""
-    cache <- empty_tracks()
+  # Without a complete copy there is nothing to protect: read straight into
+  # the real file, as before.
+  if (!has_copy) rebuild <- FALSE
+
+  # save_progress(): write the copy and its info row.
+  #   - complete = TRUE: the whole list is read. The copy is written to the
+  #     real file and Spotify's version code is stored, marking it finished
+  #     and up to date (a finished re-read replaces the old copy here, and
+  #     its .partial file is deleted).
+  #   - complete = FALSE while re-reading: only the .partial file and the
+  #     partial_n/partial_last columns change; the old copy stays as it is
+  #     and is still used by the duplicate check.
+  #   - complete = FALSE while continuing an existing copy: the songs read so
+  #     far are saved and the OLD version code is kept, so the copy still
+  #     counts as complete (it is the old list plus some new songs), and the
+  #     next run continues from here.
+  save_progress <- function(complete) {
+    if (rebuild && !complete) {
+      write_state(cache, part)
+      upsert_meta(m |> mutate(partial_n = as.character(n), partial_last = last_uri))
+      return(invisible())
+    }
+    write_state(cache, file)
+    if (complete && file.exists(state_path(part))) file.remove(state_path(part))
+    upsert_meta(tibble(playlist_id = pl$id, name = pl$name,
+                       snapshot = if (complete) pl$snapshot else m$snapshot[1] %||% NA_character_,
+                       n_items = as.character(n), last_uri = last_uri,
+                       partial_n = NA_character_, partial_last = NA_character_))
   }
 
-  # save_progress(): write the copy and its info row. complete = TRUE stores
-  # Spotify's version code, marking the copy as finished and up to date.
-  save_progress <- function(complete) {
-    write_state(cache, file)
-    upsert_meta(tibble(playlist_id = pl$id, name = pl$name,
-                       snapshot = if (complete) pl$snapshot else NA_character_,
-                       n_items = as.character(n), last_uri = last_uri))
+  # start_over(): begin a re-read from the first song (into the .partial file
+  # if there is a complete copy).
+  start_over <- function() {
+    n <<- 0L
+    last_uri <<- ""
+    cache <<- empty_tracks()
+    rebuild <<- has_copy
+    page_of(sp_first(paths, list(offset = 0)))
   }
 
   # Everything that talks to Spotify is inside tryCatch(), so that if the
@@ -732,22 +904,21 @@ sync_playlist <- function(pl, allow_full = TRUE) {
     skip <- 0
     postponed <- FALSE
 
-    # Get the first page: either from the last saved song (overlap check) or
-    # from the start of the playlist. If the overlap doesn't match, the
-    # playlist must be read from scratch - unless that's postponed (Thu/Fri).
+    # Get the first page: either from the last song read (overlap check) or
+    # from the start of the playlist. If the overlap doesn't match (songs
+    # removed or reordered earlier in the list), the playlist must be read
+    # from the start - unless that's postponed (Thu/Fri).
     if (n > 0) {
       pg <- page_of(sp_first(paths, list(offset = n - 1)))
       if (length(pg$items) > 0 && identical(raw_uri(pg$items[[1]]), last_uri)) {
         skip <- 1  # the overlap matched: skip the song we already have
-      } else if (!allow_full) {
+      } else if (!allow_full && has_copy) {
         message("  '", pl$name, "' changed earlier in the list; full re-read postponed until Saturday.")
         postponed <- TRUE
       } else {
-        message("  '", pl$name, "' changed earlier in the list; reading it from the start.")
-        n <- 0L
-        last_uri <- ""
-        cache <- empty_tracks()
-        pg <- page_of(sp_first(paths, list(offset = 0)))
+        message("  '", pl$name, "' changed earlier in the list; reading it from the start",
+                if (has_copy) " (the old copy is used until the new one is finished)." else ".")
+        pg <- start_over()
       }
     } else {
       pg <- page_of(sp_first(paths, list(offset = 0)))
@@ -872,16 +1043,83 @@ is_your_artist <- function(tr, row) {
 # create_playlist(): create a new playlist in your library and return its ID.
 # Tries the newer address (/me/playlists) first, then the older one
 # (/users/{your id}/playlists) if Spotify doesn't recognise it.
+# Creating is never retried automatically (a retry after an error that
+# Spotify had actually carried out would make two playlists). After an error,
+# it waits 10 s and looks in your playlist list: if the playlist is there, it
+# is used; if not, it tries once more.
 create_playlist <- function(name, description) {
   body <- list(name = name, public = PLAYLIST_PUBLIC, description = description)
-  resp <- sp_req("/me/playlists", method = "POST", body = body)
-  if (resp_status(resp) %in% c(404, 405)) {
+  path <- "/me/playlists"
+  send <- function() sp_req(path, method = "POST", body = body, retry = FALSE)
+  resp <- send()
+  if (!sp_failed(resp) && resp_status(resp) %in% c(404, 405)) {
     me   <- resp_body_json(check_resp(sp_req("/me")))
-    resp <- sp_req(sprintf("/users/%s/playlists", me$id), method = "POST", body = body)
+    path <- sprintf("/users/%s/playlists", me$id)
+    resp <- send()
+  }
+  if (sp_failed(resp)) {
+    message("  Spotify gave an error while creating the playlist; checking whether it was made.")
+    Sys.sleep(10)
+    found <- fetch_my_playlists()
+    id <- found$id[found$name == name][1]
+    if (!is.na(id)) {
+      message("Created playlist '", name, "' (found after an error).")
+      return(id)
+    }
+    resp <- send()
+    if (sp_failed(resp)) {
+      SERVER_ERROR <<- TRUE
+      stop_run("Spotify kept failing while creating the playlist; continuing next run.", "spotify_stop")
+    }
   }
   id <- resp_body_json(check_resp(resp))$id
   message("Created playlist '", name, "'.")
   id
+}
+
+# playlist_tail_uris(): the Spotify IDs of the last n songs in a playlist
+# (about 2-4 requests). Used to check whether songs arrived after an error.
+playlist_tail_uris <- function(pid, n) {
+  first <- page_of(sp_first(playlist_paths(pid), list(limit = 1)))
+  total <- as.integer(first$total %||% 0L)
+  if (is.na(total) || total == 0) return(character())
+  pg  <- page_of(sp_first(playlist_paths(pid), list(offset = max(0, total - n), limit = 50)))
+  out <- character()
+  repeat {
+    out <- c(out, map_chr(compact(pg$items), raw_uri))
+    if (is.null(pg$`next`)) break
+    pg <- page_of(check_resp(sp_req(pg$`next`)))
+  }
+  out
+}
+
+# add_songs(): add up to 100 songs to the end of a playlist. Never retried
+# automatically, since a retry after an error that Spotify had actually
+# carried out would add every song twice. After an error it waits 10 s,
+# reads the end of the playlist, and sends again only the songs that aren't
+# there. If that fails too, the Spotify work stops for this run.
+add_songs <- function(pid, uris) {
+  uris <- unname(uris)
+  path <- playlist_paths(pid)[1]
+  send <- function(u) sp_req(path, method = "POST", body = list(uris = I(u)), retry = FALSE)
+  resp <- send(uris)
+  if (!sp_failed(resp) && resp_status(resp) %in% c(404, 405)) {
+    path <- playlist_paths(pid)[2]
+    resp <- send(uris)
+  }
+  if (sp_failed(resp)) {
+    message("  Spotify gave an error while adding songs; checking which ones arrived.")
+    Sys.sleep(10)
+    missing <- setdiff(uris, playlist_tail_uris(pid, length(uris) + 50))
+    if (length(missing) == 0) return(invisible())
+    resp <- send(missing)
+    if (sp_failed(resp)) {
+      SERVER_ERROR <<- TRUE
+      stop_run("Spotify kept failing while adding songs; continuing next run.", "spotify_stop")
+    }
+  }
+  check_resp(resp)
+  invisible()
 }
 
 # add_staged(): add the staged songs to a playlist, after removing duplicates:
@@ -890,7 +1128,10 @@ create_playlist <- function(name, description) {
 #   2. songs whose exact title AND artists exist in a check playlist (these
 #      are listed in the log),
 #   3. if read_existing is TRUE: songs already in the playlist (e.g. added on
-#      Thursday, or by a run that stopped halfway).
+#      Thursday, or by a run that stopped halfway),
+#   4. songs with exactly the same title AND artists as a song added to an
+#      EARLIER weekly playlist (added_songs.csv), e.g. a single that now
+#      comes again on the album (added 29 Dec 2026).
 # Songs are added 100 at a time, the most Spotify accepts per request; I()
 # makes sure even a single song is sent as a list. After each successful
 # request, those songs are recorded in week_songs.csv (used for muting once
@@ -908,6 +1149,12 @@ add_staged <- function(pid, read_existing) {
     walk2(dups$title, dups$artists, function(t, a) message("  - ", t, " (", a, ")"))
   }
   pub <- pub |> filter(!key %in% check_keys)
+  earlier <- ADDED[!ADDED$week %in% PL_NAME, ]
+  again <- pub$key %in% dup_key(earlier$title, earlier$artists)
+  if (any(again)) {
+    message("Leaving out ", sum(again), " song(s) already added in an earlier week.")
+    pub <- pub[!again, ]
+  }
   gone <- has_deleted_artist(pub$artist_ids)
   if (any(gone)) {
     message("Leaving out ", sum(gone), " song(s) with an artist you deleted from your playlists.")
@@ -926,11 +1173,15 @@ add_staged <- function(pid, read_existing) {
     chunks <- split(seq_len(nrow(pub)), ceiling(seq_len(nrow(pub)) / 100))
     walk(chunks, function(rows) {
       ch <- pub[rows, ]
-      sp_call(playlist_paths(pid), method = "POST", body = list(uris = I(unname(ch$uri))))
+      add_songs(pid, ch$uri)
       WEEK_SONGS <<- bind_rows(WEEK_SONGS, ch |>
         transmute(week = PL_NAME, playlist_id = as.character(pid), uri, title,
                   artists, artist_ids, release_id, release_date))
       write_state(WEEK_SONGS, "week_songs.csv")
+      ADDED <<- bind_rows(ADDED, ch |>
+        transmute(added_on = as.character(TODAY), week = PL_NAME, title, artists))
+      write_state(ADDED, "added_songs.csv")
+      N_ADDED <<- N_ADDED + nrow(ch)
     })
   }
   message("Added ", nrow(pub), " song(s).")
@@ -967,7 +1218,23 @@ set_week_status <- function(pid, status, added = 0) {
 #     allows about 50 requests per 5 seconds): wait 6 s and retry,
 #   - other Deezer errors (e.g. "no data"): return NULL.
 # On success it returns the reply as a list.
+# If all 5 tries fail, it also returns NULL, but counts the failure
+# (DZ_FAILS). After DEEZER_FAIL_LIMIT complete failures in a row, Deezer
+# counts as down for the rest of the run (DEEZER_DOWN): the current step is
+# stopped with a "deezer_stop", later calls return NULL at once, and the run
+# ends red. The callers use DZ_FAILS to avoid marking an artist as checked or
+# "not_found" when Deezer failed for them (added 29 Dec 2026, after the
+# outages of 23 Nov and 7 Dec looked like quiet days).
+DZ_FAILS    <- 0
+DZ_STREAK   <- 0
+DEEZER_DOWN <- FALSE
 dz_get <- function(path, query = list()) {
+  # Deezer already counted as down: don't try, but count it as a failure so
+  # the caller doesn't take the NULL for "no data".
+  if (DEEZER_DOWN) {
+    DZ_FAILS <<- DZ_FAILS + 1
+    return(NULL)
+  }
   for (attempt in 1:5) {
     Sys.sleep(DEEZER_PACE)
     req <- request(paste0(DZ, path)) |>
@@ -989,9 +1256,18 @@ dz_get <- function(path, query = list()) {
         Sys.sleep(6)
         next
       }
+      DZ_STREAK <<- 0
       return(NULL)                                           # e.g. no data
     }
+    DZ_STREAK <<- 0
     return(j)
+  }
+  DZ_FAILS  <<- DZ_FAILS + 1
+  DZ_STREAK <<- DZ_STREAK + 1
+  if (DZ_STREAK >= DEEZER_FAIL_LIMIT) {
+    DEEZER_DOWN <<- TRUE
+    stop_run(sprintf("Deezer failed %d times in a row; it seems to be down. The Deezer steps stop for this run.",
+                     DZ_STREAK), "deezer_stop")
   }
   NULL
 }
@@ -1098,11 +1374,25 @@ source_song_counts <- function(src) {
 # record is removed from week_songs.csv and the judging date is noted in
 # published.csv. Weeks from before this feature have no record and are only
 # marked as judged.
+# A week is only judged once it has been missing from your library on two
+# different days (missing_since is set the first day), so a one-off glitch
+# in Spotify's playlist list can't mute artists (added 29 Dec 2026). If the
+# playlist is back, missing_since is cleared.
 judge_deleted_weeks <- function(src, art) {
+  back <- !is.na(PUBLISHED$missing_since) & PUBLISHED$playlist_id %in% MY_PL$id
+  PUBLISHED$missing_since[back] <<- NA_character_
   gone <- PUBLISHED |>
     filter(status == "done", is.na(judged_on),
            is.na(playlist_id) | !playlist_id %in% MY_PL$id) |>
     arrange(created_on)
+  new_missing <- PUBLISHED$week %in% gone$week & is.na(PUBLISHED$missing_since)
+  if (any(new_missing)) {
+    PUBLISHED$missing_since[new_missing] <<- as.character(TODAY)
+    message("Weekly playlist(s) missing for the first time (judged next run if still gone): ",
+            paste(PUBLISHED$week[new_missing], collapse = ", "))
+  }
+  gone <- gone |> filter(week %in% PUBLISHED$week[!is.na(as_day(PUBLISHED$missing_since)) &
+                                                   as_day(PUBLISHED$missing_since) < TODAY])
   if (nrow(gone) == 0) return(invisible())
 
   # Your saved songs (by Spotify ID and by exact title + artists), and how many
@@ -1142,6 +1432,7 @@ judge_deleted_weeks <- function(src, art) {
         ARTISTS$muted_on[i]      <<- as.character(TODAY)
         ARTISTS$songs_at_mute[i] <<- as.character(counts[sid] %|na|% 0L)
         n_muted <- n_muted + 1
+        MUTED_TODAY <<- c(MUTED_TODAY, ARTISTS$name[i])
         message("  muted: ", ARTISTS$name[i], " (", misses, " weekly playlists in a row with nothing saved)")
       }
     }
@@ -1339,9 +1630,9 @@ clean_release_playlists <- function() {
 SPOTIFY_STOPPED <- FALSE
 TIME_STOPPED    <- FALSE
 
-# run_phase(): run one block of the script. If it stops with a "spotify_stop"
-# or "time_stop" (see stop_run), print the reason, set the matching flag and
-# carry on, instead of crashing. Any other error still stops the script, so
+# run_phase(): run one block of the script. If it stops with a "spotify_stop",
+# "time_stop" or "deezer_stop" (see stop_run), print the reason, set the
+# matching flag and carry on, instead of crashing. Any other error still stops the script, so
 # real bugs are visible. The block runs in the main script's environment, so
 # changes it makes (e.g. to ARTISTS or PENDING) are kept.
 run_phase <- function(expr) {
@@ -1355,6 +1646,9 @@ run_phase <- function(expr) {
   }, time_stop = function(e) {
     message(conditionMessage(e))
     TIME_STOPPED <<- TRUE
+    invisible(FALSE)
+  }, deezer_stop = function(e) {
+    message(conditionMessage(e))
     invisible(FALSE)
   })
 }
@@ -1414,6 +1708,77 @@ message(sprintf("Today: %s (weekday %d). This week's playlist: '%s' (status: %s)
                 TODAY, WEEKDAY, PL_NAME, WEEK_STATUS,
                 if (BUILD_DUE) " - to be created today." else
                   if (FINISH_DUE) " - to be finished today." else "."))
+
+# count_skip(): a release by one of your artists was skipped because Spotify
+# says it's by someone else. Adds 1 to the artist's skip count. After
+# SKIPS_BEFORE_UNCERTAIN skips in a row (with no kept release in between),
+# the Deezer match is probably wrong (a namesake): the match is changed to
+# "uncertain" (flagged_on = today), so the artist isn't checked for releases
+# until the ISRC matching (matching/isrc_match.R, run by hand) has fixed or
+# confirmed it. Artists the ISRC matching has confirmed (isrc_confirmed) are
+# never flagged automatically.
+FLAGGED <- character()
+count_skip <- function(did) {
+  rows <- which(ARTISTS$deezer_id %in% did)
+  if (length(rows) == 0) return(invisible())
+  n <- suppressWarnings(as.integer(ARTISTS$skips[rows]))
+  n[is.na(n)] <- 0L
+  ARTISTS$skips[rows] <<- as.character(n + 1L)
+  flag <- rows[(n + 1L) >= SKIPS_BEFORE_UNCERTAIN & is.na(ARTISTS$isrc_confirmed[rows])]
+  if (length(flag) > 0) {
+    ARTISTS$match[flag]      <<- "uncertain"
+    ARTISTS$flagged_on[flag] <<- as.character(TODAY)
+    ARTISTS$skips[flag]      <<- "0"
+    FLAGGED <<- c(FLAGGED, ARTISTS$name[flag])
+    message("  ", paste(ARTISTS$name[flag], collapse = ", "), ": ", SKIPS_BEFORE_UNCERTAIN,
+            " releases in a row were by someone else on Spotify; the match is set to",
+            " uncertain until the ISRC matching is run.")
+  }
+  invisible()
+}
+
+# Counters for the run summary at the end (see write_run_summary()).
+N_NEW <- 0; N_ADDED <- 0; N_SKIPPED <- 0; N_DROPPED <- 0; N_RETRIED <- 0
+MUTED_TODAY <- character()
+
+# write_run_summary(): a short summary of the run, shown at the top of the
+# run's page on GitHub (Actions > the run > Summary). GitHub gives the file
+# to write to in GITHUB_STEP_SUMMARY; when the script runs on your own
+# computer there is no such file and nothing is written (added 29 Dec 2026).
+write_run_summary <- function() {
+  out <- Sys.getenv("GITHUB_STEP_SUMMARY")
+  if (!nzchar(out)) return(invisible())
+  near <- read_state("about_to_be_muted.csv", c("spotify_id", "name", "misses", "last_judged"))
+  wk   <- PUBLISHED[PUBLISHED$week %in% PL_NAME, ]
+  list_or_none <- function(x) if (length(x) == 0) "none" else paste(x, collapse = ", ")
+  lines <- c(
+    sprintf("## New releases run, %s", TODAY),
+    "",
+    "| | |", "|---|---|",
+    sprintf("| Spotify requests used | %d of %d |", SPOTIFY_USED, MAX_SPOTIFY_REQUESTS),
+    sprintf("| Short Spotify blocks waited out | %d |", BLOCK_WAITS),
+    sprintf("| New releases found on Deezer | %d |", N_NEW),
+    sprintf("| Songs added to the weekly playlist | %d |", N_ADDED),
+    sprintf("| Songs staged for the weekly playlist | %d |", nrow(STAGED)),
+    sprintf("| Releases still waiting for a Spotify lookup | %d |", nrow(PENDING)),
+    sprintf("| Skipped (by another artist on Spotify) | %d |", N_SKIPPED),
+    sprintf("| Not on Spotify: dropped / retried | %d / %d |", N_DROPPED, N_RETRIED),
+    sprintf("| Deezer requests that failed or were skipped | %d%s |", DZ_FAILS, if (DEEZER_DOWN) " (Deezer was down)" else ""),
+    sprintf("| This week's playlist | %s |", if (nrow(wk) > 0) wk$status[1] else "not started"),
+    "",
+    sprintf("**Muted today:** %s", list_or_none(MUTED_TODAY)),
+    "",
+    sprintf("**Match set to uncertain today (run the ISRC matching):** %s", list_or_none(FLAGGED)),
+    "",
+    sprintf("**About to be muted (%d or %d weekly playlists in a row with nothing saved):** %s",
+            MUTE_AFTER_MISSES - 2, MUTE_AFTER_MISSES - 1,
+            list_or_none(sprintf("%s (%s)", near$name, near$misses)))
+  )
+  if (BLOCKED)      lines <- c(lines, "", "**Spotify blocked further requests.** The next run continues.")
+  if (SERVER_ERROR) lines <- c(lines, "", "**Spotify kept giving server errors.** The next run continues.")
+  cat(lines, file = out, sep = "\n", append = TRUE)
+  invisible()
+}
 
 # The main script. Everything is inside tryCatch(..., finally = ...), so the
 # state is always saved at the end - even if a real error stops the script.
@@ -1515,9 +1880,11 @@ tryCatch({
   #   - any non-manual match made before REMATCH_BEFORE (a one-time redo after
   #     the search fix; it happens once, since the new match gets today's date).
   # "manual" rows are never touched.
+  # Artists flagged by SKIPS_BEFORE_UNCERTAIN are left for the ISRC matching
+  # (a plain rematch would probably pick the same wrong Deezer artist again).
   matched_on <- as_day(ARTISTS$matched_on)
   to_match <- which(
-    ARTISTS$spotify_id %in% art$spotify_id & (
+    ARTISTS$spotify_id %in% art$spotify_id & is.na(ARTISTS$flagged_on) & (
       is.na(ARTISTS$match) |
         (ARTISTS$match %in% c("not_found", "uncertain") &
            (is.na(matched_on) | matched_on <= TODAY - 60)) |
@@ -1533,7 +1900,9 @@ tryCatch({
     for (k in seq_along(to_match)) {
       check_time()
       i <- to_match[k]
+      fails_before <- DZ_FAILS
       m <- match_artist(ARTISTS$name[i], sample_titles[[ARTISTS$spotify_id[i]]] %||% "")
+      if (DZ_FAILS > fails_before) next   # Deezer failed: keep the old match, try again next run
       ARTISTS$deezer_id[i]   <- m$deezer_id
       ARTISTS$deezer_name[i] <- m$deezer_name
       ARTISTS$match[i]       <- m$match
@@ -1550,7 +1919,7 @@ tryCatch({
   print(table(ARTISTS$match, useNA = "ifany"))
 
   # == 3. Deezer: look for new releases ========================================
-  if (!TIME_STOPPED) {
+  if (!TIME_STOPPED && !DEEZER_DOWN) {
     message("== 3. Checking artists for new releases on Deezer (since ", SINCE, ")")
 
     # Find the artists to check: in your source playlists, matched to Deezer
@@ -1560,7 +1929,7 @@ tryCatch({
     ok_types <- c("matched", "name", "manual", if (CHECK_UNCERTAIN) "uncertain")
     due <- ARTISTS |>
       filter(spotify_id %in% art$spotify_id, !spotify_id %in% muted,
-             !is.na(deezer_id), match %in% ok_types) |>
+             !is.na(deezer_id), match %in% ok_types, is.na(flagged_on)) |>
       group_by(deezer_id) |>
       summarise(done_today = any(last_checked %in% as.character(TODAY)), .groups = "drop") |>
       filter(!done_today)
@@ -1575,10 +1944,13 @@ tryCatch({
       for (k in seq_len(nrow(due))) {
         check_time()
         did <- due$deezer_id[k]
+        fails_before <- DZ_FAILS
         for (a in deezer_new_releases(did)) {
           rid <- paste0("dz:", id_chr(a$id))
           if (rid %in% SEEN$release_id) next
           det <- dz_get(sprintf("/album/%s", id_chr(a$id)))
+          if (is.null(det)) next   # details not available now: found again next run
+          N_NEW <- N_NEW + 1
           PENDING <- bind_rows(PENDING, tibble(
             deezer_album_id = id_chr(a$id),
             title          = a$title %||% "",
@@ -1596,7 +1968,10 @@ tryCatch({
           message("  new: ", det$artist$name %||% "?", " - ", a$title %||% "?",
                   " (", a$release_date %||% "?", ")")
         }
-        ARTISTS$last_checked[ARTISTS$deezer_id %in% did] <- as.character(TODAY)
+        # Only mark the artist as checked if Deezer answered every request.
+        if (DZ_FAILS == fails_before) {
+          ARTISTS$last_checked[ARTISTS$deezer_id %in% did] <- as.character(TODAY)
+        }
         if (k %% 250 == 0) {
           save_state()
           message("  checked ", k, " of ", nrow(due))
@@ -1619,6 +1994,25 @@ tryCatch({
   # the phase stops halfway, finished lookups aren't repeated.
   done    <- character()
   gave_up <- character()
+
+  # Releases given up on at least RETRY_NOT_FOUND_DAYS ago, and not retried
+  # before, go back to the pending list for one last try (some releases come
+  # to Spotify a week or two after Deezer). They get MAX_ATTEMPTS - 1 tries
+  # already, so one miss drops them for good.
+  retry_now <- NOT_FOUND |>
+    filter(is.na(retried), !is.na(as_day(dropped_on)),
+           as_day(dropped_on) <= TODAY - RETRY_NOT_FOUND_DAYS,
+           !deezer_album_id %in% PENDING$deezer_album_id)
+  if (nrow(retry_now) > 0) {
+    NOT_FOUND$retried[NOT_FOUND$deezer_album_id %in% retry_now$deezer_album_id] <- "yes"
+    PENDING <- bind_rows(PENDING, retry_now |>
+      select(all_of(PEND_COLS)) |>
+      mutate(attempts = as.character(MAX_ATTEMPTS - 1), retried = "yes",
+             found_on = as.character(TODAY)))
+    N_RETRIED <- nrow(retry_now)
+    message(nrow(retry_now), " release(s) not found earlier are tried once more.")
+  }
+
   if (!spotify_ok()) {
     message("Skipped: no Spotify requests available in this run.")
   } else {
@@ -1647,15 +2041,27 @@ tryCatch({
             deezer_album_id = row$deezer_album_id
           ))
           done <- c(done, row$deezer_album_id)
+          N_SKIPPED <- N_SKIPPED + 1
+          count_skip(row$deezer_artist_id)
         } else if (!is.null(tr)) {
           stage_tracks(tr, paste0("dz:", row$deezer_album_id), row$release_date)
           done <- c(done, row$deezer_album_id)
+          # A release that was kept resets the artist's skip count.
+          ARTISTS$skips[ARTISTS$deezer_id %in% row$deezer_artist_id] <- "0"
+          NOT_FOUND <- NOT_FOUND |> filter(deezer_album_id != row$deezer_album_id)
         } else {
           tries <- as.integer(row$attempts %||% "0") + 1
           PENDING$attempts[i] <- as.character(tries)
           if (tries >= MAX_ATTEMPTS) {
             message("  not found on Spotify, skipped: ", row$artist, " - ", row$title)
             gave_up <- c(gave_up, row$deezer_album_id)
+            N_DROPPED <- N_DROPPED + 1
+            # Note it in not_on_spotify.csv (once), so it can be tried once
+            # more after RETRY_NOT_FOUND_DAYS days.
+            if (!row$deezer_album_id %in% NOT_FOUND$deezer_album_id) {
+              NOT_FOUND <- bind_rows(NOT_FOUND, PENDING[i, ] |>
+                mutate(attempts = as.character(tries), dropped_on = as.character(TODAY)))
+            }
           }
         }
       }
@@ -1801,6 +2207,7 @@ tryCatch({
   # budget this run used.
   save_state()
   message(sprintf("Spotify requests used this run: %d of %d.", SPOTIFY_USED, MAX_SPOTIFY_REQUESTS))
+  tryCatch(write_run_summary(), error = function(e) message("Run summary not written: ", conditionMessage(e)))
 })
 
 # If Spotify blocked requests, end with an error status, so the run shows as
@@ -1826,6 +2233,16 @@ if (SERVER_ERROR) {
 if (TOO_MANY_DELETED) {
   message("WARNING: more than MAX_NEW_DELETED artists seemed deleted at once; the deleted-artists ",
           "list was not updated. Check your playlists, or raise MAX_NEW_DELETED if it is right.")
+  spotify_log_done()
+  quit(save = "no", status = 1)
+}
+
+# If Deezer was down (DEEZER_FAIL_LIMIT failures in a row), also end with an
+# error status, so the run shows as failed (red). No artist was marked as
+# checked or "not_found" because of the failures; the next run tries again.
+if (DEEZER_DOWN) {
+  message("Deezer seemed to be down (", DEEZER_FAIL_LIMIT, " failures in a row). ",
+          "Nothing was marked as checked because of it; the next run tries again.")
   spotify_log_done()
   quit(save = "no", status = 1)
 }

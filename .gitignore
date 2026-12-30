@@ -2,3 +2,6 @@
 .Rhistory
 .RData
 .Ruserdata
+# Files with secrets (tokens, keys) that must never be uploaded (29 Dec 2026)
+.Renviron
+.env

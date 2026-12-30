@@ -51,7 +51,10 @@ runs <- log |>
   mutate(last_24_hours  = total_before(ended, requests, 24),
          same_day       = ave(requests, day, FUN = function(x) cumsum(ifelse(is.na(x), 0, x))),
          last_7_days    = total_before(ended, requests, 24 * 7),
-         blocked        = result == "blocked (429)")
+         # A run counts as blocked if it stopped on a block, or if it waited
+         # out a short block and went on (note "waited ... after 429").
+         blocked        = result == "blocked (429)" |
+                          grepl("after 429", note, fixed = TRUE) %in% TRUE)
 
 # The days sheet: totals per calendar day.
 days <- runs |>

@@ -27,7 +27,9 @@
 #   - matching/isrc_report.csv: one row per artist checked and the result.
 #   - state/artists.csv: ONLY when SAVE_MATCHES is true. Accepted artists get
 #     their Deezer ID and match = "matched", so the daily run checks them on
-#     Deezer for new releases instead of on Spotify.
+#     Deezer for new releases instead of on Spotify. They also get
+#     isrc_confirmed = today (the daily run then never sets them to
+#     "uncertain" automatically) and flagged_on is cleared (29 Dec 2026).
 #
 # Needs no secrets. Run from the repository's top folder.
 # =============================================================================
@@ -271,6 +273,17 @@ if (SAVE_MATCHES) {
   ARTISTS$match[i]        <- "matched"
   ARTISTS$matched_on[i]   <- TODAY
   ARTISTS$last_checked[i] <- NA   # so the daily run checks them on Deezer next time
+
+  # Note that the ISRC matching confirmed these artists, and clear the daily
+  # run's "flagged" date (set when 10 releases in a row were by someone else
+  # on Spotify), so they are checked for new releases again. The columns are
+  # created if the daily run hasn't added them yet.
+  for (col in c("isrc_confirmed", "flagged_on", "skips")) {
+    if (!col %in% names(ARTISTS)) ARTISTS[[col]] <- NA_character_
+  }
+  ARTISTS$isrc_confirmed[i] <- TODAY
+  ARTISTS$flagged_on[i]     <- NA
+  ARTISTS$skips[i]          <- "0"
 
   # Same order as the daily run writes it: problems first, then matches.
   rank <- match(ifelse(is.na(ARTISTS$match), "(none)", ARTISTS$match),
