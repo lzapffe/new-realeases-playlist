@@ -1,3 +1,4 @@
-"deezer_album_id","title","artist","release_date","upc","record_type","nb_tracks","first_track_id","found_on","attempts","deezer_artist_id"
-"1179816031","Run Away With Me / Everywhere You Look","Stuart Edge","2026-12-28","199999798750","single","1","4505017861","2026-12-29","2","802068"
-"1180848041","Taw Yone Lu","Rae","2026-12-30","8721741509462","single","1","4507558621","2026-12-30","1","359980"
+"deezer_album_id","title","artist","release_date","upc","record_type","nb_tracks","first_track_id","found_on","attempts","deezer_artist_id","retried"
+"1180099881","не бойся любить","Ravi","2026-12-31","3618290985265","single","1","4505658881","2026-12-31","1","49113391",
+"1181057211","羊毛出在羊身上","Angie","2026-12-30","4711548198888","single","1","4508169491","2026-12-31","1","75905422",
+"1179246691","SET IT OFF (feat. J Cae)","Payne","2026-12-31","722200534146","single","1","4503492771","2026-12-31","1","86326952",

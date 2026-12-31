@@ -1,13 +1,14 @@
-"week","playlist_id","status","created_on","finished_on","n_songs","judged_on"
-"New releases week 41 2026","3OwN09P2K4lUmVaj735G6i","done","2026-10-08","2026-10-09","704","2026-10-19"
-"New releases week 42 2026","13yU3F9Uiv49hgV84gCaIM","done","2026-10-15","2026-10-18","1965","2026-11-19"
-"New releases week 43 2026","0NkVqAcy732ZXzmK0r1dSS","done","2026-10-22","2026-10-23","1660",
-"New releases week 44 2026","0M6rIT6IdFsa8blkHEQ60w","done","2026-10-29","2026-10-30","842",
-"New releases week 45 2026","3p1BhRWxYt1smqpKRNlTLp","done","2026-11-05","2026-11-06","956",
-"New releases week 46 2026","2O2mdpT1KfCaHlKjD32i0N","done","2026-11-12","2026-11-13","1352",
-"New releases week 47 2026","5GZ9IKmG8VhsKiwJPabbeO","done","2026-11-19","2026-11-20","1051",
-"New releases week 48 2026","5WNi1OHz0pofOE1I7LCIym","done","2026-11-26","2026-11-27","1060",
-"New releases week 49 2026","2fQRBMlwWEly6fLUP3KE9W","done","2026-12-03","2026-12-04","652",
-"New releases week 50 2026","62ZJxl8SSSuD65OkQwjTMf","done","2026-12-10","2026-12-11","697",
-"New releases week 51 2026","3e1wyJKOjwbpAEndceJkx9","done","2026-12-17","2026-12-18","1033",
-"New releases week 52 2026","4oZydW3p3zMkc9HtIvqcPd","done","2026-12-24","2026-12-25","272",
+"week","playlist_id","status","created_on","finished_on","n_songs","judged_on","missing_since"
+"New releases week 41 2026","3OwN09P2K4lUmVaj735G6i","done","2026-10-08","2026-10-09","704","2026-10-19",
+"New releases week 42 2026","13yU3F9Uiv49hgV84gCaIM","done","2026-10-15","2026-10-18","1965","2026-11-19",
+"New releases week 43 2026","0NkVqAcy732ZXzmK0r1dSS","done","2026-10-22","2026-10-23","1660",,
+"New releases week 44 2026","0M6rIT6IdFsa8blkHEQ60w","done","2026-10-29","2026-10-30","842",,
+"New releases week 45 2026","3p1BhRWxYt1smqpKRNlTLp","done","2026-11-05","2026-11-06","956",,
+"New releases week 46 2026","2O2mdpT1KfCaHlKjD32i0N","done","2026-11-12","2026-11-13","1352",,
+"New releases week 47 2026","5GZ9IKmG8VhsKiwJPabbeO","done","2026-11-19","2026-11-20","1051",,
+"New releases week 48 2026","5WNi1OHz0pofOE1I7LCIym","done","2026-11-26","2026-11-27","1060",,
+"New releases week 49 2026","2fQRBMlwWEly6fLUP3KE9W","done","2026-12-03","2026-12-04","652",,
+"New releases week 50 2026","62ZJxl8SSSuD65OkQwjTMf","done","2026-12-10","2026-12-11","697",,
+"New releases week 51 2026","3e1wyJKOjwbpAEndceJkx9","done","2026-12-17","2026-12-18","1033",,
+"New releases week 52 2026","4oZydW3p3zMkc9HtIvqcPd","done","2026-12-24","2026-12-25","272",,
+"New releases week 53 2026","3T9egWIYyBLsTwwyYTsRld","building","2026-12-31",,"92",,
